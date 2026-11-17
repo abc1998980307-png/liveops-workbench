@@ -85,6 +85,18 @@ class RpaHttpTests(unittest.TestCase):
                                                       "sortBy": "pay_amt", "sortDirection": "asc",
                                                       "offset": "10", "limit": "20"})
 
+    def test_hourly_fact_status_is_read_only_and_origin_protected(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(server, "RPA_DATA", Path(directory)):
+            status, data = self.request("GET", "/api/rpa/hourly-fact/status")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(data)["mode"], "manual_only")
+            self.assertFalse(json.loads(data)["enabled"])
+            self.assertFalse(json.loads(data)["verified"])
+            self.assertFalse((Path(directory) / "hourly-fact-delivery.sqlite").exists())
+            status, _ = self.request("GET", "/api/rpa/hourly-fact/status",
+                                     headers={"Host": "attacker.example"})
+            self.assertEqual(status, 403)
+
     def test_cross_site_and_untrusted_host_rejected(self):
         status, _ = self.request("GET", "/api/rpa/state", headers={"Host": "attacker.example"})
         self.assertEqual(status, 403)

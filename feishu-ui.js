@@ -1,6 +1,6 @@
 (() => {
   const $ = id => document.getElementById(id);
-  let state = null, loading = null, actionBusy = false, localError = '';
+  let state = null, hourlyState = null, loading = null, actionBusy = false, localError = '', hourlyError = '';
   const date = value => value ? new Date(value).toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false}) : '尚无记录';
   const count = value => Number.isFinite(Number(value)) ? Number(value).toLocaleString('zh-CN') : '0';
   const fieldName = field => typeof field === 'string' ? field : field?.name || '';
@@ -10,20 +10,27 @@
       return url.protocol === 'https:' && (url.hostname === 'feishu.cn' || url.hostname.endsWith('.feishu.cn')) && !url.username && !url.password ? url.href : '';
     } catch { return ''; }
   }
+  function hourlyMarkup() {
+    const item = hourlyState;
+    const pending = item ? count(item.pending) : '待确认';
+    const deferred = item ? count(item.deferred) : '待确认';
+    const delivered = item ? count(item.delivered) : '待确认';
+    return `<section class="panel feishu-panel" aria-labelledby="hourlyFactTitle"><div class="panel-head"><div><div class="panel-title" id="hourlyFactTitle">小时事实表交付</div><div class="panel-subtitle">本机手动入口 · 新小时事实表</div></div><span class="feishu-badge" role="status">未启用 / 未验证</span></div><div class="panel-body"><div class="feishu-stats feishu-hourly-stats"><div><span>本地待交付</span><strong>${pending}</strong></div><div><span>等待重试</span><strong>${deferred}</strong></div><div><span>历史已交付</span><strong>${delivered}</strong></div><div><span>最后成功</span><strong class="feishu-time">${esc(date(item?.lastSuccess))}</strong></div></div><p class="feishu-note">${item?.configured ? '本机已保存目标表定位，远端字段与写入尚未验证。' : '本机目标表定位未配置或状态待确认。'}21 个字段目前均为文本；没有自动调度或自动同步开关。</p><p class="feishu-note">${item?.nextRetry ? `下次可重试：${esc(date(item.nextRetry))}。` : '当前没有已排定的重试时间。'}${item?.error || hourlyError ? `错误：${esc(item?.error || hourlyError)}。` : '当前没有本地交付错误记录。'}</p><p class="feishu-note">飞书入口见下方已保存的旧表连接；新小时表链接尚未在本页面验证。</p></div></section>`;
+  }
   function render() {
     const host = $('feishuWorkspace');
     if (!state) {
-      host.innerHTML = `<section class="panel feishu-panel"><div class="panel-head"><div class="panel-title">飞书多维表格</div><button class="btn small" data-feishu-action="refresh">重试连接</button></div><div class="panel-body"><p class="feishu-error" role="status">${esc(localError || '正在读取表格同步配置…')}</p></div></section>`;
+      host.innerHTML = hourlyMarkup() + `<section class="panel feishu-panel"><div class="panel-head"><div class="panel-title">旧表同步（兼容）</div><button class="btn small" data-feishu-action="refresh">重试连接</button></div><div class="panel-body"><p class="feishu-error" role="status">${esc(localError || '正在读取表格同步配置…')}</p></div></section>`;
       return;
     }
     const configured = state.configured, busy = state.busy || actionBusy;
     const error = localError || state.error;
-    const status = busy ? '正在处理…' : error ? '需要处理' : !configured ? (state.url ? '表格已绑定 · 待授权' : '待配置') : state.enabled ? '自动同步已开启' : '自动同步已暂停';
+    const status = busy ? '正在处理…' : error ? '需要处理' : !configured ? (state.url ? '表格已绑定 · 待授权' : '待配置') : state.enabled ? state.verified ? '旧表自动同步已开启' : '旧表已开启，连接未验证' : '旧表自动同步已暂停';
     const selected = (state.accounts || []).filter(a => (state.accountIds || []).includes(a.id));
     const link = safeLink(state.url);
     const fields = state.fields || [];
     const missing = state.missingFields || [];
-    host.innerHTML = `<section class="panel feishu-panel" aria-labelledby="feishuTitle"><div class="panel-head"><div><div class="panel-title" id="feishuTitle">飞书多维表格</div><div class="panel-subtitle">采集后自动更新 · 每个账号、每场直播一条记录</div></div><span class="feishu-badge ${error ? 'error' : state.enabled ? 'active' : ''}" role="status" aria-live="polite">${esc(status)}</span></div><div class="panel-body">
+    host.innerHTML = hourlyMarkup() + `<section class="panel feishu-panel" aria-labelledby="feishuTitle"><div class="panel-head"><div><div class="panel-title" id="feishuTitle">旧表同步（兼容）</div><div class="panel-subtitle">已有场次表的连接与同步设置</div></div><span class="feishu-badge ${error ? 'error' : state.enabled && state.verified ? 'active' : ''}" role="status" aria-live="polite">${esc(status)}</span></div><div class="panel-body">
       ${configured ? `<div class="feishu-destination"><div><span class="feishu-label">同步目的地</span>${link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer" class="feishu-target">打开飞书多维表格 ↗</a>` : '<strong>已保存表格配置</strong>'}<span class="feishu-note">同步账号：${esc(selected.map(a => a.name || a.label).join('、') || '尚未选择')}</span></div><button class="btn small" data-feishu-action="configure" ${busy ? 'disabled' : ''}>修改配置</button></div><div class="feishu-stats"><div><span>待同步场次</span><strong>${count(state.pending)}</strong></div><div><span>已同步场次</span><strong>${count(state.synced)}</strong></div><div><span>最近写入成功</span><strong class="feishu-time">${esc(date(state.lastSuccess))}</strong></div></div>` : `<div class="feishu-intro"><div class="feishu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" fill="none"><rect x="3" y="4" width="18" height="16" rx="3" stroke="currentColor" stroke-width="1.5"/><path d="M3 9h18M9 9v11M15 9v11M3 14h18" stroke="currentColor" stroke-width="1.5"/></svg></div><div><h2>直播数据，自动填进你的飞书表格</h2><p>连接多维表格并选择账号后，工作台会把每场直播的最新经营指标写入表格，后续采集持续更新同一条记录。</p></div><button class="btn primary" data-feishu-action="configure">连接多维表格</button></div>`}
       ${configured ? `<div class="feishu-history"><label><input id="feishuHistoryEnabled" type="checkbox" ${state.historyEnabled ? 'checked' : ''} ${busy ? 'disabled' : ''}>同步已保存的历史报表</label><span class="feishu-note">待同步 ${count(state.historyPending)} 场 · 已同步 ${count(state.historySynced)} 场。与实时数据使用同一场次记录，历史指标写入独立列。</span></div>` : ''}
       ${!configured && link ? `<div class="feishu-destination"><div><span class="feishu-label">已绑定的多维表格</span><a href="${esc(link)}" target="_blank" rel="noopener noreferrer" class="feishu-target">打开直播经营数据表 ↗</a><span class="feishu-note">表格链接已保存，完成应用授权后即可开启自动同步。</span></div></div>` : ''}
@@ -36,8 +43,15 @@
   function refresh() {
     if (loading) return loading;
     loading = (async () => {
-      try { state = await apiRequest('/api/rpa/feishu/state'); localError = ''; render(); }
-      catch (error) { localError = error.message; render(); }
+      try {
+        const [legacy, hourly] = await Promise.allSettled([
+          apiRequest('/api/rpa/feishu/state'), apiRequest('/api/rpa/hourly-fact/status')]);
+        if (legacy.status === 'fulfilled') { state = legacy.value; localError = ''; }
+        else { state = null; localError = legacy.reason.message; }
+        if (hourly.status === 'fulfilled') { hourlyState = hourly.value; hourlyError = ''; }
+        else { hourlyState = null; hourlyError = '本机小时交付状态暂不可读取'; }
+        render();
+      } catch (error) { localError = error.message; render(); }
       finally { loading = null; }
     })();
     return loading;

@@ -21,7 +21,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from platform_support import tool_path
 from douyin_profile import ProfileLookupError, normalize_profile_link, profile_state_from_response
-from rpa_bridge import COLLECTOR
+from rpa_bridge import COLLECTOR, DATA as RPA_DATA
+from hourly_fact_status import hourly_fact_status
 from recorder_service import RecorderManager, RecorderError
 from runtime_config import DATA_ROOT
 from dependency_service import DependencyManager
@@ -1019,6 +1020,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": "无法读取系统安全存储"}, 503)
             elif path in ("/api/rpa/feishu", "/api/rpa/feishu/state"):
                 self.rpa_call("feishu.state")
+            elif path == "/api/rpa/hourly-fact/status":
+                self.send_json(hourly_fact_status(RPA_DATA))
             elif path == "/api/rpa/session":
                 self.rpa_call("detail", {"account": (query.get("account") or [""])[0], "room": (query.get("room") or [""])[0], "raw": (query.get("raw") or [""])[0] == "1"})
             elif path == "/api/rpa/rooms":

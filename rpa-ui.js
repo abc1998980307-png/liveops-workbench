@@ -7,7 +7,7 @@
   let qianchuanState = 'unknown', qianchuanLoading = null;
   let qianchuanAccount = null, qianchuanAccountLoading = null;
   let credentials = null, credentialsLoading = null;
-  let workspaceView = localStorage.getItem('rpaWorkspaceView') || 'accounts';
+  let workspaceView = 'settings';
   let platformFilter = 'all', roomPlatformFilter = 'all', roomAccounts = new Set(), roomAccountsInitialized = false, roomPageView = 0, chartMode = 'chart', aggregationMode = 'exact';
   let roomSort = 'startedAt', roomSortDirection = 'desc';
   let rangePreset = '30', rangeStart = '', rangeEnd = '', omitLiveRooms = false, exactValues = false;
@@ -287,120 +287,23 @@
   }
   function ensureWorkspaceShell() {
     if ($('rpaWorkspaceView')) return;
-    $('rpaWorkspace').innerHTML = `<div class="rpa-workspace-shell"><nav class="rpa-view-tabs" role="tablist" aria-label="直播账号与场次"><button type="button" role="tab" data-rpa-view="accounts" aria-selected="false">我的直播号</button><button type="button" role="tab" data-rpa-view="rooms" aria-selected="false">我的直播间</button><button type="button" role="tab" data-rpa-view="settings" aria-selected="false">账号连接与采集</button></nav><div id="rpaWorkspaceView"></div></div>`;
+    $('rpaWorkspace').innerHTML = `<div class="rpa-workspace-shell"><div id="rpaWorkspaceView"></div></div>`;
     renderedAccount = '';
   }
   function renderWorkspaceView() {
     ensureWorkspaceShell();
-    document.querySelectorAll('[data-rpa-view]').forEach(tab => tab.setAttribute('aria-selected', String(tab.dataset.rpaView === workspaceView)));
-    if (workspaceView === 'settings') {
-      const host = $('rpaWorkspaceView');
-      if (!$('rpaLegacyHost')) host.innerHTML = '<div id="rpaLegacyHost"></div>';
-      renderLegacy();
-      return;
-    }
-    renderedAccount = '';
-    if (workspaceView === 'rooms') renderRoomView();
-    else renderAccountView();
+    const host = $('rpaWorkspaceView');
+    if (!$('rpaLegacyHost')) host.innerHTML = '<div id="rpaLegacyHost"></div>';
+    renderLegacy();
   }
-  function accountRoomCount(item, start, end) {
-    const count = (item.rooms || []).filter(entry => {
-      const day = dateKey(entry.startedAt);
-      return entry.state !== 'unknown' && !!day && day >= start && day <= end;
-    }).length;
-    const complete = item.history?.complete && item.history.startDate <= start && item.history.endDate >= end &&
-      (item.history.total == null || item.history.total <= (item.rooms || []).length);
-    return {count, complete, hasDirectory:!!item.history || (item.rooms || []).length > 0};
-  }
-  function renderAccountView() {
-    const accounts = (state?.accounts || []).filter(item => platformFilter === 'all' || platformFilter === 'douyin_ecom');
-    const { start, end } = effectiveRange();
-    const picked = account();
-    const key = picked ? `${picked.id}:${start}:${end}` : '';
-    const summary = accountSummaries.get(key);
-    const byKey = Object.fromEntries((summary?.metrics || []).map(item => [item.key, item]));
-    const cardRooms = picked?.rooms || [];
-    const recent = cardRooms.filter(entry => { const day = dateKey(entry.startedAt); return day && day >= addDays(localISODate(new Date()), -29) && day <= localISODate(new Date()); });
-    const daily = new Map();
-    for (const entry of cardRooms) { const day = dateKey(entry.startedAt); if (day && day >= start && day <= end) daily.set(day, (daily.get(day) || 0) + 1); }
-    const days = [];
-    for (let day = start; day <= end; day = addDays(day, 1)) days.push(day);
-    const maxDay = Math.max(1, ...days.map(day => daily.get(day) || 0));
-    const chart = chartMode === 'chart' ? `<div class="rpa-activity-chart" role="img" aria-label="所选日期范围内本机已保存场次数量">${days.slice(-31).map(day => `<div class="rpa-activity-day" title="${esc(day)} · ${daily.get(day) || 0} 场"><span style="--bar:${Math.max(3,((daily.get(day)||0)/maxDay)*100)}%"></span><small>${esc(day.slice(5))}</small></div>`).join('')}</div><p class="rpa-note">趋势按本机已保存场次目录计数，不代表完整开播数据；最近 100 场以外的日期可能未载入。</p>` : `<div class="table-wrap"><table><thead><tr><th>日期</th><th>开播场次</th><th>状态</th></tr></thead><tbody>${[...daily.entries()].sort((a,b)=>b[0].localeCompare(a[0])).map(([day,count]) => `<tr><td>${esc(day)}</td><td>${count}</td><td>罗盘目录</td></tr>`).join('') || '<tr><td colspan="3">该范围内没有已保存场次</td></tr>'}</tbody></table></div>`;
-    const metricTile = (label, item, unit, missingNote='该接口未返回') => `<div class="rpa-overview-stat"><span>${esc(label)}</span><strong>${item && item.display !== '—' ? `${esc(item.display)}${item.unit ? ` ${esc(item.unit)}` : unit ? ` ${esc(unit)}` : ''}` : '<i>未采集</i>'}</strong>${item ? `<small>覆盖 ${item.coveredRooms}/${summary?.selectedRooms || 0} 场</small>` : `<small>${esc(missingNote)}</small>`}</div>`;
-    $('rpaWorkspaceView').innerHTML = `<div class="rpa-view-head"><div><h2>我的直播号</h2><p>查看已连接的罗盘账号、近 30 天场次与经营汇总。</p></div><button class="btn primary" data-rpa-action="connect">＋ 添加直播号</button></div><div class="rpa-platform-tabs" role="group" aria-label="平台筛选">${PLATFORM_FILTERS.map(([id,label])=>`<button type="button" data-platform="${id}" aria-pressed="${platformFilter===id}">${esc(label)}</button>`).join('')}</div><div class="rpa-accounts-board"><div class="rpa-account-cards">${accounts.map(item => { const count=accountRoomCount(item,addDays(localISODate(new Date()),-29),localISODate(new Date())); return `<button type="button" class="rpa-account-card ${item.id===selected?'selected':''}" data-rpa-account="${esc(item.id)}"><span class="rpa-platform-mark">抖</span><strong>${esc(item.name || item.label)}</strong>${chip(item)}<small>${count.complete ? `近 30 天开播 ${count.count} 场` : count.hasDirectory ? `本机目录已保存 ${count.count} 场` : '场次目录未导入'}</small><small>${item.observedName ? '已现场核验' : '等待现场核验'}</small></button>`; }).join('')}${!accounts.length ? `<div class="rpa-account-empty">${state?.accounts.length ? '当前筛选平台还没有接入账号。' : '还没有接入直播号。点击“添加直播号”后，在罗盘登录完成授权。'}</div>` : ''}<button type="button" class="rpa-add-card" data-rpa-action="connect">＋ 添加直播号</button></div><section class="panel rpa-account-summary"><div class="panel-head"><div><div class="panel-title">直播数据概览</div><div class="panel-subtitle">${esc(picked?.name || picked?.label || '选择一个已连接账号')} · 仅展示已授权罗盘返回的数据</div></div><div class="rpa-toolbar-compact">${[['today','今日'],['yesterday','昨日'],['7','7日'],['30','30日'],['week','本周'],['month','本月']].map(([id,label])=>`<button type="button" data-range-preset="${id}" aria-pressed="${rangePreset===id}">${label}</button>`).join('')}<label>从<input type="date" data-range-start value="${esc(start)}"></label><label>至<input type="date" data-range-end value="${esc(end)}"></label></div></div><div class="rpa-overview-stats"><div class="rpa-overview-stat"><span>开播场次</span><strong>${summary ? summary.selectedRooms : '<i>未采集</i>'}</strong><small>结束场次目录 · ${esc(start)} 至 ${esc(end)}</small></div>${metricTile('进入直播间人次',byKey.watch_ucnt,'人次','历史详情未读取')}${metricTile('成交订单',byKey.t7payin8d_predstl_ord_cnt,'单','历史详情未读取')}${metricTile('结算成交金额',byKey.t7payin8d_predstl_ord_amt,'元','历史详情未读取')}<div class="rpa-overview-stat"><span>巨量千川消耗</span><strong><i>—</i></strong><small>以本轮同场采样为准</small></div></div><div class="rpa-heading rpa-overview-heading"><div><h3>场次趋势与直播间预览</h3><span class="rpa-note">${esc(start)} 至 ${esc(end)} · 目录 ${picked?.rooms?.length || 0} 场 · 近 30 天目录 ${recent.length} 场</span></div><div class="rpa-heading-actions"><button type="button" class="btn small" data-chart-mode="chart" aria-pressed="${chartMode==='chart'}">趋势</button><button type="button" class="btn small" data-chart-mode="list" aria-pressed="${chartMode==='list'}">列表</button><button type="button" class="btn small" data-rpa-view="rooms">查看直播间</button></div></div>${summary ? chart : '<div class="rpa-data-empty">正在读取本机已保存历史汇总…</div>'}<div class="rpa-room-preview"><div class="rpa-room-preview-title">最近直播间 <button type="button" class="btn text" data-rpa-view="rooms">全部场次 →</button></div>${[...cardRooms].sort((a,b)=>String(b.startedAt||'').localeCompare(String(a.startedAt||''))).slice(0,5).map(entry=>`<button type="button" class="rpa-preview-row" data-room-detail="${esc(entry.id)}" data-room-account="${esc(picked.id)}"><span><strong>${esc(entry.title || `直播场次 ${entry.id}`)}</strong><small>${esc(entry.startedAt ? date(entry.startedAt) : '开播时间未返回')} · ${roomState(entry)}</small></span><span>查看详情 →</span></button>`).join('') || '<div class="rpa-data-empty">本机暂未保存直播场次。可在“罗盘连接与采集”同步今日场次，或导入历史目录。</div>'}</div><p class="rpa-note">数据来源：电商罗盘本机登录态 · 历史汇总覆盖 ${summary?.completeRooms ?? 0}/${summary?.selectedRooms ?? '—'} 场完整报表。已采集指标按罗盘实际来源展示；以本轮同场采样为准。</p></section></div>`;
-    if (picked && !summary && !summaryLoads.has(key)) loadAccountSummary(picked.id);
-  }
-  function renderRoomView() {
-    const selected = selectedAccounts();
-    const start = effectiveRange().start, end = effectiveRange().end;
-    const requestedKey = currentRoomWorkspaceKey();
-    const workspace = roomWorkspaceKey === requestedKey ? roomWorkspaceData : null;
-    const rows = workspace?.rooms || allVisibleRooms();
-    const totalRows = workspace?.total ?? allVisibleRooms().length;
-    const keys = customMetrics;
-    const limited = workspace ? rows : rows.slice(roomPageView * VIEW_PAGE_SIZE, (roomPageView + 1) * VIEW_PAGE_SIZE);
-    const summary = selected.map(item => accountSummaries.get(`${item.id}:${start}:${end}`)).filter(Boolean);
-    const totalRoomCount = workspace?.total ?? summary.reduce((sum,item)=>sum+item.selectedRooms,0);
-    const sumMetric = key => {
-      const aggregateKey = ({watch_ucnt:'entryVisits',t7payin8d_predstl_ord_cnt:'validOrders',t7payin8d_predstl_ord_amt:'validSales'})[key];
-      const aggregate = aggregateKey ? workspace?.totals?.[aggregateKey] : null;
-      if (aggregate) return aggregate.value == null ? '<i>未采集</i>' : `${esc(aggregate.display)}${aggregate.unit ? ` ${esc(aggregate.unit)}` : ''}`;
-      const items = summary.flatMap(item=>item.metrics).filter(item=>item.key===key&&item.display!=='—');
-      if (!items.length) return '<i>未采集</i>';
-      const values = items.map(item=>Number(String(item.display).replaceAll(',',''))).filter(Number.isFinite);
-      if (values.length !== items.length) return '<i>未采集</i>';
-      return values.reduce((sum,value)=>sum+value,0).toLocaleString('zh-CN',{maximumFractionDigits:2});
-    };
-    const columns = keys.map(key => ROOM_METRICS.find(item=>item[0]===key)).filter(Boolean);
-    const displayedRows = aggregationMode === 'account' ? selected : limited;
-    const tableRows = aggregationMode === 'account' ? displayedRows.map(item=>summaryRoomRow(item,columns)) : displayedRows.map(item=>roomTableRow(item, columns));
-    const sessionTile = workspace ? workspace.total : summary.length ? totalRoomCount : totalRows;
-    $('rpaWorkspaceView').innerHTML = `<div class="rpa-view-head"><div><h2>我的直播间</h2><p>按账号与日期筛选本机已保存的直播场次，查看可用指标和同步进度。</p></div><div class="rpa-heading-actions"><button type="button" class="btn" data-rpa-action="rooms-import" ${roomViewBusy?'disabled':''}>导入历史目录</button><button type="button" class="btn" data-rpa-action="rooms-refresh" ${roomViewBusy?'disabled':''}>刷新目录</button><button type="button" class="btn" data-rpa-action="rooms-export">导出数据</button><button type="button" class="btn" data-rpa-action="custom-metrics">自定义指标</button><button type="button" class="btn primary" data-rpa-action="rooms-batch" ${roomViewBusy?'disabled':''}>RPA 数据批量同步</button></div></div><section class="panel rpa-room-filters"><div class="rpa-room-filter-row"><label>平台<select data-room-platform><option value="all">全部平台</option><option value="douyin_ecom" selected>抖音电商 · 罗盘</option><option value="douyin_local">抖音本地生活</option><option value="kuaishou">快手</option><option value="video_account">视频号</option><option value="xiaohongshu">小红书</option></select></label><div class="rpa-date-controls">${[['today','今日'],['yesterday','昨日'],['7','7日'],['30','30日'],['week','本周'],['month','本月']].map(([id,label])=>`<button type="button" data-range-preset="${id}" aria-pressed="${rangePreset===id}">${label}</button>`).join('')}<label>从<input type="date" data-range-start value="${esc(start)}"></label><label>至<input type="date" data-range-end value="${esc(end)}"></label></div><label class="rpa-inline-check"><input type="checkbox" data-omit-live ${omitLiveRooms?'checked':''}>不看直播中</label><label>汇总模式<select data-aggregation><option value="exact" ${aggregationMode==='exact'?'selected':''}>逐场数据</option><option value="account" ${aggregationMode==='account'?'selected':''}>按账号汇总</option></select></label></div><div class="rpa-room-account-picks"><label><input type="checkbox" data-select-all-accounts ${selected.length===state.accounts.length&&state.accounts.length?'checked':''}>全选账号（${state.accounts.length}）</label>${state.accounts.map(item=>`<label><input type="checkbox" data-room-account-check="${esc(item.id)}" ${roomAccounts.has(item.id)?'checked':''}><span>${esc(item.name||item.label)}</span>${chip(item)}</label>`).join('')}</div></section><div class="rpa-overview-stats rpa-room-total-stats"><div class="rpa-overview-stat"><span>${aggregationMode==='account'?'结束场次':'目录场次'}</span><strong>${sessionTile || 0}</strong><small>${workspace ? `${workspace.total} 场符合筛选` : summary.length ? `${totalRoomCount} 场有历史报表范围` : '本机已保存场次目录'}</small></div><div class="rpa-overview-stat"><span>进入直播间人次</span><strong>${sumMetric('watch_ucnt')}</strong><small>按场相加，非去重人数</small></div><div class="rpa-overview-stat"><span>成交订单</span><strong>${sumMetric('t7payin8d_predstl_ord_cnt')}</strong><small>${workspace?.totals?.validOrders ? `覆盖 ${workspace.totals.validOrders.coveredRooms}/${workspace.totals.validOrders.selectedRooms} 场` : '结算有效订单'}</small></div><div class="rpa-overview-stat"><span>结算成交金额</span><strong>${sumMetric('t7payin8d_predstl_ord_amt')}</strong><small>${workspace?.totals?.validSales ? `覆盖 ${workspace.totals.validSales.coveredRooms}/${workspace.totals.validSales.selectedRooms} 场` : '结算有效成交金额'}</small></div><div class="rpa-overview-stat"><span>千川消耗</span><strong><i>—</i></strong><small>等待官方字段与场次关联核验</small></div></div><div class="rpa-room-list-head"><h3>直播间列表 <span>${aggregationMode==='account'?`${selected.length} 个账号`:workspace ? `${workspace.total} 场` : `${totalRows} 场`}</span></h3><label class="rpa-inline-check"><input type="checkbox" data-exact-values ${exactValues?'checked':''}>查看精确值</label><span>目录来源：罗盘本机已保存场次</span></div><div class="table-wrap rpa-room-table-wrap"><table class="rpa-room-table"><thead><tr><th>${aggregationMode==='account'?'账号':'直播间'}</th><th>${aggregationMode==='account'?'达人':'账号'}</th><th>${aggregationMode==='account'?'统计范围':'开播时间 / 时长'}</th>${columns.map(item=>`<th>${esc(item[1])}</th>`).join('')}<th>采集状态</th><th>操作</th></tr></thead><tbody>${tableRows.join('') || `<tr><td colspan="${columns.length+5}"><div class="rpa-data-empty">${roomWorkspaceError?esc(roomWorkspaceError):workspace ? (selected.length?'当前条件下没有已保存场次。可在“罗盘连接与采集”导入历史场次目录。':'请选择至少一个罗盘账号。') : '正在读取本机直播间数据…'}</div></td></tr>`}</tbody></table></div>${aggregationMode==='exact'?`<div class="rpa-room-pagination"><span>显示 ${workspace ? (rows.length ? workspace.offset+1 : 0) : rows.length?roomPageView*VIEW_PAGE_SIZE+1:0}–${workspace ? Math.min(workspace.offset+rows.length,workspace.total) : Math.min((roomPageView+1)*VIEW_PAGE_SIZE,rows.length)} / ${workspace?.total ?? totalRows}</span><button class="btn small" type="button" data-room-page="prev" ${roomPageView===0?'disabled':''}>上一页</button><button class="btn small" type="button" data-room-page="next" ${(workspace ? !workspace.hasMore : (roomPageView+1)*VIEW_PAGE_SIZE>=totalRows)?'disabled':''}>下一页</button></div>`:''}<p class="rpa-note">日期范围：${esc(start)} 至 ${esc(end)}。历史金额、订单及进入人次来自罗盘历史详情报表；实时数据来自最近本机采样。缺失字段显示“未采集”。消耗按本机同场采样更新；去重观看人数当前未采集。列表只展示已保存到本机的数据。</p>`;
-    const spendHeaders = ['罗盘消耗', '千川消耗', '对账状态'];
-    const headerRow = $('rpaWorkspaceView').querySelector('.rpa-room-table thead tr');
-    const statusHeader = headerRow?.children[headerRow.children.length - 2];
-    for (const label of spendHeaders) statusHeader?.insertAdjacentHTML('beforebegin', `<th>${label}</th>`);
-    const emptyCell = $('rpaWorkspaceView').querySelector('.rpa-room-table tbody td[colspan]');
-    if (emptyCell) emptyCell.colSpan += spendHeaders.length;
-    if (aggregationMode === 'exact') {
-      const headers = [...document.querySelectorAll('.rpa-room-table thead th')];
-      const specs = [['title','直播间'],['accountName','账号'],['startedAt','开播时间 / 时长'],...columns.map(([key,label])=>[key,label])];
-      const button = (key,label) => `<button type="button" class="rpa-sort-button" data-room-sort="${esc(key)}" aria-label="按${esc(label)}排序" aria-sort="${roomSort===key?(roomSortDirection==='asc'?'ascending':'descending'):'none'}">${esc(label)} <span aria-hidden="true">${roomSort===key?(roomSortDirection==='asc'?'↑':'↓'):'↕'}</span></button>`;
-      specs.forEach(([key,label], index) => { if (headers[index]) headers[index].innerHTML = button(key,label); });
-    }
-    const batchButton = $('rpaWorkspaceView').querySelector('[data-rpa-action="rooms-batch"]');
-    if (batchButton) batchButton.textContent = '批量读取历史报表';
-    const platformSelect = $('rpaWorkspaceView').querySelector('[data-room-platform]');
-    if (platformSelect) platformSelect.value = roomPlatformFilter;
-    for (const item of selected) if (!accountSummaries.has(`${item.id}:${start}:${end}`) && !summaryLoads.has(`${item.id}:${start}:${end}`)) loadAccountSummary(item.id);
-    if (!workspace && !roomWorkspaceError) loadRoomWorkspace();
-  }
-  function roomTableRow(item, columns) {
-    const duration = item.startedAt && item.endedAt ? `${Math.max(0,Math.round((Date.parse(item.endedAt)-Date.parse(item.startedAt))/60000))} 分钟` : '未采集';
-    const statusText = item.historyReport ? '历史报表已读取' : item.latest ? `实时采样 ${date(item.latest.time)}` : '目录已保存';
-    const spend = item.spendReconciliation;
-    const spendCell = (side, reason) => side && side.roomId === item.id ?
-      `<td>${esc(side.display)} ${esc(side.unit)}<small>${esc(date(side.time))}</small></td>` :
-      `<td><span class="rpa-missing">未采集</span>${reason ? `<small>${esc(reason)}</small>` : ''}</td>`;
-    const status = ({ '匹配':'匹配', '不匹配':'不匹配', '缺一边':'缺一边',
-      '尚未采集':'尚未采集' })[spend?.status] || '尚未采集';
-    return `<tr><td class="rpa-room-title-cell"><strong>${esc(item.title || `直播场次 ${item.id}`)}</strong><small>${roomState(item)} · ${esc(item.id)}</small></td><td>${esc(item.accountName)}</td><td>${esc(item.startedAt?date(item.startedAt):'未采集')}<small>${duration}</small></td>${columns.map(([key])=>`<td>${formatRoomMetric(item,key)}</td>`).join('')}${spendCell(spend?.compass,spend?.reasons?.compass)}${spendCell(spend?.qianchuan,spend?.reasons?.qianchuan)}<td>${esc(status)}${spend?.reason ? `<small>${esc(spend.reason)}</small>` : ''}</td><td>${esc(statusText)}</td><td><button type="button" class="btn small" data-room-detail="${esc(item.id)}" data-room-account="${esc(item.accountId)}">详情</button></td></tr>`;
-  }
-
   function render() {
     ensureWorkspaceShell();
     if (state.accounts.length && !account()) selected = state.accounts[0].id;
     renderProviderStatus();
     renderIdentity();
-    if (!state.accounts.length && workspaceView === 'settings') {
+    if (!state.accounts.length) {
       $('rpaWorkspaceView').innerHTML = '<div class="rpa-empty-state">尚无罗盘连接。请在上方数据源登录区添加账号。</div>';
       renderedAccount = '';
-      return;
-    }
-    if (!state.accounts.length && workspaceView !== 'settings') {
-      $('rpaWorkspaceView').innerHTML = `<div class="panel rpa-empty"><div class="rpa-emblem"><svg width="34" height="34" viewBox="0 0 34 34" fill="none" aria-hidden="true"><circle cx="17" cy="17" r="14" stroke="currentColor" stroke-width="1.5"/><path d="m22 11-3 8-8 4 3-9 8-3Z" stroke="currentColor" stroke-width="1.5"/><circle cx="17" cy="17" r="2" fill="currentColor"/></svg></div><h2>把直播经营数据接回操盘台</h2><p>连接你有权限查看的罗盘账号，即可在“我的直播号”和“我的直播间”中查看本机采集到的场次与数据。</p><button class="btn primary" data-rpa-action="connect">连接第一个罗盘账号</button><div class="rpa-steps"><span><b>1</b>打开罗盘</span><span><b>2</b>官网登录</span><span><b>3</b>同步数据</span></div></div>`;
-      document.querySelectorAll('[data-rpa-view]').forEach(tab => tab.setAttribute('aria-selected', String(tab.dataset.rpaView === workspaceView)));
       return;
     }
     if (state.accounts.length) localStorage.setItem('rpaAccount', selected);
@@ -410,7 +313,7 @@
     const a = account();
     const compass = $('rpaCompassStatus');
     compass.textContent = compassSummary(a);
-    compass.className = `rpa-provider-state ${verified(a) && a.enabled ? 'ready' : 'pending'}`;
+    compass.className = `rpa-provider-state ${verified(a) && !uncertain(a) && a.enabled ? 'ready' : 'pending'}`;
     $('rpaCompassSession').textContent = sessionStatus(a);
     $('rpaCompassIdentity').textContent = identityStatus(a);
     $('rpaCompassSync').textContent = a?.enabled ? '已开启' : '已暂停';
@@ -448,15 +351,16 @@
       const bounds = state.historyBounds || { earliest: '', latest: '' };
       const startDate = a.history?.startDate || bounds.earliest, endDate = a.history?.endDate || bounds.latest;
       $('rpaLegacyHost').innerHTML = `<div class="rpa-layout"><aside class="panel"><div class="panel-head"><div class="panel-title">已连接账号</div><span class="panel-subtitle">本机保存</span></div><div id="rpaAccountList"></div></aside><div class="rpa-main"><section class="panel"><div class="rpa-toolbar"><button class="btn primary" data-rpa-action="sync" id="rpaSync">立即同步</button><button class="btn" data-rpa-action="monitor" id="rpaToggle">暂停同步</button><label for="rpaInterval">同步间隔</label><select id="rpaInterval" aria-label="同步间隔" disabled><option value="3600">1 小时</option></select></div><div id="rpaAccountError"></div><div class="rpa-meta" id="rpaMeta"></div></section><section class="panel"><div class="panel-head"><div><div class="panel-title">历史场次目录</div><div class="panel-subtitle">罗盘近 90 天 · 每次读取 10 场</div></div><button class="btn small" data-rpa-action="history" id="rpaHistory">导入历史场次</button></div><div class="panel-body"><div class="rpa-history-dates"><label for="rpaHistoryStart">开始日期<input id="rpaHistoryStart" type="date" min="${esc(bounds.earliest)}" max="${esc(bounds.latest)}" value="${esc(startDate)}"></label><label for="rpaHistoryEnd">结束日期<input id="rpaHistoryEnd" type="date" min="${esc(bounds.earliest)}" max="${esc(endDate)}" value="${esc(endDate)}"></label></div><div class="rpa-note" id="rpaHistoryStatus"></div><p class="rpa-note">此处只导入场次目录。选择已结束场次后，可单独读取历史指标；历史报表写入飞书由下方独立开关控制。</p></div></section><section class="panel"><div class="panel-head"><div class="panel-title">直播场次</div><div class="panel-subtitle">今日发现与本机历史记录</div></div><button class="btn small" data-rpa-action="export" id="rpaExport" disabled>导出本场数据</button></div><div class="panel-body"><label for="rpaRoom" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden">选择直播场次</label><select id="rpaRoom" class="rpa-room-picker"></select><div class="review-link-page"><button class="btn small" id="rpaRoomsPrev" type="button">上一页</button><span class="rpa-note" id="rpaRoomsPage"></span><button class="btn small" id="rpaRoomsNext" type="button">下一页</button></div><div id="rpaDetail"></div></div></section><section class="panel"><div class="panel-head"><div class="panel-title">同步记录</div><div class="panel-subtitle">最近 30 条</div></div><div class="rpa-events" id="rpaEvents"></div></section></div></div>`;
+      $('rpaExport').remove();
       $('rpaHistoryStart').value = startDate;
       $('rpaHistoryStatus').closest('section').insertAdjacentHTML('afterend', `<section class="panel"><div class="panel-head"><div><div class="panel-title">历史报表批量回填</div><div class="panel-subtitle">已保存的结束场次</div></div><div class="rpa-batch-actions"><button class="btn small" id="rpaBatchStart" data-rpa-action="history-batch-start" type="button">开始回填</button><button class="btn small" id="rpaBatchPause" data-rpa-action="history-batch-pause" type="button" hidden>暂停</button></div></div><div class="panel-body"><div class="rpa-note" id="rpaBatchStatus"></div></div></section>`);
-      $('rpaBatchStatus').closest('section').insertAdjacentHTML('afterend', '<section class="panel"><div class="panel-head"><div class="panel-title">历史经营汇总</div><div class="panel-subtitle">本机已保存报表</div></div><div class="panel-body" id="rpaHistorySummary">读取中…</div></section>');
+      $('rpaBatchStatus').closest('section').insertAdjacentHTML('afterend', '<section class="panel"><div class="panel-head"><div class="panel-title">采集健康与准确性校验</div></div><div class="panel-body"><div id="rpaCollectionHealth" role="status"></div><div id="rpaAccuracyStatus"></div><p class="rpa-note">异常 CPM 根因未明，本轮不以降展示代替修复。真实评论源尚未接通。</p></div></section>');
       renderedAccount = selected; currentDetail = null;
       $('rpaRoom').addEventListener('change', () => { room = $('rpaRoom').value; loadDetail(); });
       $('rpaRoomsPrev').addEventListener('click', () => { if (roomPage > 0) { roomPage--; loadRooms(); } });
       $('rpaRoomsNext').addEventListener('click', () => { if (roomList?.hasMore) { roomPage++; loadRooms(); } });
-      $('rpaHistoryStart').addEventListener('change', () => { render(); loadSummary(); });
-      $('rpaHistoryEnd').addEventListener('change', () => { render(); loadSummary(); });
+      $('rpaHistoryStart').addEventListener('change', render);
+      $('rpaHistoryEnd').addEventListener('change', render);
     }
     $('rpaAccountList').innerHTML = state.accounts.map(item => `<div class="rpa-account-row"><button class="rpa-account ${item.id === selected ? 'selected' : ''}" data-rpa-account="${esc(item.id)}"><strong>${esc(item.name || item.label)}</strong>${chip(item)}<small>${item.observedName ? '已现场核验' : '等待现场核验'}<br>最近同步 ${date(item.lastSync)}</small></button><button type="button" class="btn small rpa-remove-account" data-rpa-remove="${esc(item.id)}" aria-label="移除 ${esc(item.name || item.label)}">移除</button></div>`).join('');
     const limitedUntil = retryAfter(a);
@@ -493,7 +397,10 @@
     $('rpaBatchPause').disabled = actionBusy;
     $('rpaBatchStatus').textContent = batch ?
       `${batch.startDate} 至 ${batch.endDate}：已处理 ${batch.nextIndex}/${batch.roomIds.length} 场，成功 ${batch.succeeded} 场，部分 ${batch.partial} 场，失败 ${batch.failed} 场，跳过已有完整报表 ${batch.skippedExisting + batch.skippedOnResume} 场。${batch.status === 'running' ? '正在后台读取。' : batch.status === 'completed' ? '本轮完成。' : '已暂停。'}${batch.retryAfter ? `可重试时间：${date(batch.retryAfter)}。` : ''}${batch.error ? `原因：${batch.error}` : ''}` : '尚未开始批量回填。只读取已保存在本机且已结束的场次。';
-    renderSummary();
+    const collection = a.busy || a.historyBusy ? '正在采集' : a.error ? '采集异常' :
+      a.lastSync ? '上次采集成功，当前状态需按最近检查判断' : '尚无成功采集记录';
+    $('rpaCollectionHealth').textContent = `采集健康：${collection} · 最近检查 ${date(a.lastCheck)} · 最近成功 ${date(a.lastSync)}`;
+    $('rpaAccuracyStatus').textContent = `准确性校验：${identityMatches && verified(a) && !uncertain(a) ? '身份已现场核验' : '待现场核验'} · 指标来源与同场对账尚未完成`;
     const visibleRooms = roomList?.account?.id === selected ? roomList.rooms : a.rooms.slice(0, 50);
     if (!visibleRooms.some(r => r.id === room)) room = visibleRooms[0]?.id || '';
     const options = visibleRooms.map(r => `<option value="${esc(r.id)}">${esc(r.title)} · ${roomState(r)} · ${esc(r.id)}</option>`).join('') || '<option value="">暂无场次</option>';
@@ -507,101 +414,23 @@
     if (!room) {
       const title = a.uid ? '今日暂无可展示的直播场次' : '完成罗盘登录，即可开始采集';
       $('rpaDetail').innerHTML = `<div class="rpa-login-hint"><strong>${title}</strong>${uncertain(a) ? `${esc(a.error || '罗盘状态暂无法确认，请稍后重试。')}自动同步${a.enabled ? '仍已开启' : '已暂停'}。` : verified(a) && !a.enabled ? '已登录、同步已暂停。需要继续采集时点击“开启同步”。' : a.state === 'needs_login' ? '罗盘会话需要登录。请打开官网窗口，登录后检查当前达人。' : a.uid ? '采集器会按设定间隔检查新场次。账号需要拥有对应直播数据的查看权限。' : '点击“打开罗盘官网”，在弹出的浏览器窗口完成登录，再检查当前达人。'}<br>采集期间请保留罗盘窗口；关闭窗口会暂停自动同步。</div>`;
-      $('rpaExport').disabled = true;
     }
   }
 
-  function renderSummary() {
-    const host = $('rpaHistorySummary');
-    if (!host) return;
-    const start = $('rpaHistoryStart').value, end = $('rpaHistoryEnd').value;
-    if (!start || !end || start > end) { host.textContent = '请选择有效日期范围。'; return; }
-    const data = historySummary;
-    if (!data || data.account.id !== selected || data.startDate !== start || data.endDate !== end) {
-      host.textContent = '正在读取本机历史报表…'; return;
-    }
-    host.innerHTML = `<p class="rpa-note">${data.selectedRooms} 场已结束直播 · ${data.reportedRooms} 场有报表 · ${data.completeRooms} 场接口完整。人数为各场进入人数之和，不代表去重人数。</p><div class="table-wrap"><table><thead><tr><th>指标</th><th>合计</th><th>覆盖场次</th></tr></thead><tbody>${data.metrics.map(item => `<tr><td>${esc(item.label)}</td><td>${esc(item.display)}${item.display === '—' ? '' : ` ${esc(item.unit)}`}${item.complete ? '' : item.coveredRooms ? ' · 部分数据' : ' · 暂无数据'}</td><td>${item.coveredRooms}/${data.selectedRooms}${item.reusedRooms ? ` · ${item.reusedRooms} 场沿用旧结果` : ''}${item.overflow ? ' · 超出安全数值范围' : ''}</td></tr>`).join('')}</tbody></table></div><p class="rpa-note">仅汇总罗盘历史详情中已返回且原始单位一致的值；缺失不按零计算。该汇总不写入飞书。</p>`;
-  }
-
-  async function loadSummary() {
-    if (!state || !account() || !$('rpaHistorySummary')) return;
-    const start = $('rpaHistoryStart').value, end = $('rpaHistoryEnd').value;
-    const key = `${selected}:${start}:${end}:${account().historyBatch?.nextIndex ?? 0}:${account().historyBatch?.status ?? ''}`;
-    if (!start || !end || start > end || key === summaryKey) return;
-    summaryKey = key;
-    const version = ++summaryVersion;
-    try {
-      const data = await apiRequest(`/api/rpa/history-summary?account=${encodeURIComponent(selected)}&startDate=${encodeURIComponent(start)}&endDate=${encodeURIComponent(end)}`);
-      if (version === summaryVersion) { historySummary = data; renderSummary(); }
-    } catch (error) {
-      if (version === summaryVersion) { summaryKey = ''; $('rpaHistorySummary').textContent = error.message; }
-    }
-  }
-
-  function chart(history, key) {
-    const samples = history.map(row => ({ time: row.time, point: row.metrics.find(m => m.key === key) })).filter(row => Number.isFinite(row.point?.value));
-    if (samples.length < 2) return '<div class="table-empty">积累两次有效采样后显示趋势。</div>';
-    const units = new Set(samples.map(s => s.point.unit));
-    if (units.size > 1) return '<div class="table-empty">返回单位发生变化，暂不合并绘制趋势。</div>';
-    const width = 650, height = 180, left = 65, right = 18, top = 16, bottom = 30;
-    const values = samples.map(s => s.point.value), low = Math.min(0, ...values), high = Math.max(1, ...values);
-    const first = Date.parse(history[0].time), last = Date.parse(history.at(-1).time);
-    const x = t => left + (Date.parse(t) - first) / Math.max(last - first, 1) * (width - left - right);
-    const y = v => top + (high - v) / Math.max(high - low, 1) * (height - top - bottom);
-    const segments = []; let segment = [];
-    for (const row of history) {
-      const m = row.metrics.find(m => m.key === key);
-      if (Number.isFinite(m?.value)) segment.push(`${x(row.time).toFixed(1)},${y(m.value).toFixed(1)}`);
-      else if (segment.length) { segments.push(segment); segment = []; }
-    }
-    if (segment.length) segments.push(segment);
-    return `<svg class="rpa-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="所选指标最近 ${samples.length} 次有效采样趋势">${[low, (low+high)/2, high].map(v => `<line x1="${left}" y1="${y(v)}" x2="${width-right}" y2="${y(v)}" stroke="#e5eeea"/><text x="${left-9}" y="${y(v)+4}" text-anchor="end">${esc(Number(v.toFixed(2)).toLocaleString('zh-CN'))}</text>`).join('')}${segments.map(s => `<polyline points="${s.join(' ')}" fill="none" stroke="#147d70" stroke-width="2.5"/>`).join('')}${samples.map(s => `<circle cx="${x(s.time)}" cy="${y(s.point.value)}" r="2.5" fill="#147d70"><title>${esc(date(s.time))} · ${esc(s.point.display)}</title></circle>`).join('')}<text x="${left}" y="${height-5}">${esc(new Date(first).toLocaleTimeString('zh-CN',{hour12:false}))}</text><text x="${width-right}" y="${height-5}" text-anchor="end">${esc(new Date(last).toLocaleTimeString('zh-CN',{hour12:false}))}</text></svg>`;
-  }
-
-  function historyReportMarkup(data) {
-    const report = data.historyReport;
-    if (!report && data.room?.source !== 'compass_history' && data.room?.state !== 'ended') return '';
-    const busy = account()?.historyBusy || actionBusy || !!retryAfter(account());
-    const action = `<button class="btn small" data-rpa-action="history-report" type="button" ${busy ? 'disabled' : ''}>${report ? '重新读取报表' : '读取历史报表'}</button>`;
-    if (!report) return `<div class="rpa-heading"><h2>历史报表</h2>${action}</div><p class="rpa-note">尚未读取这场直播的历史经营指标。飞书历史同步由下方独立开关控制。</p>`;
-    const failures = Object.entries(report.endpoints || {}).filter(([, item]) => !item.ok);
-    const reused = Object.entries(report.endpoints || {}).filter(([, item]) => item.reused);
-    const metrics = Array.isArray(report.metrics) ? report.metrics : [];
-    return `<div class="rpa-heading"><h2>历史报表</h2>${action}</div><p class="rpa-note">罗盘直播间详情 · 最近读取 ${date(report.retrievedAt)} · ${report.roomState === 'ended' ? '已结束场次' : '结束状态待确认'} · 飞书历史同步由下方独立开关控制</p>${reused.length ? `<p class="rpa-note">沿用上次成功结果：${reused.map(([name, item]) => esc(`${name}（${date(item.retrievedAt)}）`)).join('、')}</p>` : ''}${failures.length ? `<div class="rpa-error-box">部分接口未取得：${failures.map(([name, item]) => esc(`${name}：${item.error || '未知原因'}`)).join('；')}</div>` : ''}<div class="table-wrap"><table><thead><tr><th>分类</th><th>指标</th><th>数值</th><th>接口原值</th></tr></thead><tbody>${metrics.length ? metrics.map(item => `<tr><td>${esc(item.category)}</td><td>${esc(item.label)}</td><td>${esc(item.display)}${item.unit ? ` ${esc(item.unit)}` : ''}</td><td>${item.value == null ? '未返回' : esc(String(item.value))} ${esc(item.rawUnit || '')}</td></tr>`).join('') : '<tr><td colspan="4">当前接口未返回可展示的历史指标。</td></tr>'}</tbody></table></div>`;
-  }
-
-  function hourlyMarkup(rows = []) {
-    const ordered = [...rows].sort((a,b) => b.hourStart.localeCompare(a.hourStart) ||
-      b.sampledAt.localeCompare(a.sampledAt) || a.metricName.localeCompare(b.metricName));
-    const compare = row => {
-      if (row.grain === '独立对照' || !Number.isFinite(row.value)) return '独立来源，不作逐小时对账';
-      const priorEnd = row.hourStart;
-      const previous = ordered.filter(item => item.hourEnd === priorEnd && item.source === row.source &&
-        item.metricKey === row.metricKey && item.grain === row.grain && item.streamState === row.streamState &&
-        Number.isFinite(item.value)).sort((a,b) => b.sampledAt.localeCompare(a.sampledAt))[0];
-      if (!previous) return '上一小时无同类读数';
-      const kind = row.grain === '官方小时' ? '官方小时值变化' : '边界快照变化';
-      if (row.grain === '官方小时') {
-        const delta = row.value - previous.value;
-        return `${kind}：${delta > 0 ? '+' : ''}${Number(delta.toFixed(2))} ${row.unit}`;
-      }
-      return `${kind}：${row.value > previous.value ? '高于' : row.value < previous.value ? '低于' : '等于'}上一小时边界读数`;
-    };
-    return `<div class="rpa-heading" style="margin-top:25px"><h2>小时明细</h2><button type="button" class="btn small" data-rpa-hourly-refresh title="读取当前千川户的官方分时报表">刷新千川分时</button></div><div class="table-wrap"><table><thead><tr><th>小时</th><th>指标</th><th>读数</th><th>上一小时</th><th>来源与状态</th></tr></thead><tbody>${ordered.length ? ordered.map(row => `<tr><td>${esc(row.hourStart)}<small>至 ${esc(row.hourEnd)}</small></td><td>${esc(row.metricName)}<small>${esc(row.grain)}</small></td><td>${row.status === '已读取' ? `${esc(row.display || String(row.value))} ${esc(row.unit)}` : esc(row.reason || row.status)}</td><td>${esc(compare(row))}</td><td>${esc(row.source)} · ${esc(row.streamState)}<small>${esc(row.statisticalWindow)}</small><small>读取 ${esc(date(row.sampledAt))} · ${esc(row.version)}</small></td></tr>`).join('') : '<tr><td colspan="5">尚无小时边界或官方分时报表记录。</td></tr>'}</tbody></table></div>`;
-  }
-
-  function renderDetail(data) {
+  function renderCollectionDetail(data) {
     const latest = data.latest;
-    const historical = historyReportMarkup(data);
-    $('rpaExport').disabled = !latest && !data.historyReport;
-    if (!latest) { $('rpaDetail').innerHTML = data.room?.source === 'compass_history'
-      ? `${historical || '<div class="rpa-login-hint">历史场次目录已保存，经营指标尚未导入；目录记录不会写入飞书。</div>'}${hourlyMarkup(data.hourly)}`
-      : `<div class="rpa-login-hint">已发现此场次，尚未保存实时指标。采集器每轮优先同步最多 3 个近期场次。</div>${historical}${hourlyMarkup(data.hourly)}`; return; }
-    const errors = Object.entries(latest.endpoints).filter(([,v]) => !v.ok);
-    const stale = Date.now() - Date.parse(latest.time) > (account()?.interval || 3600) * 3 * 1000;
-    $('rpaDetail').innerHTML = `<div class="rpa-note" style="margin-bottom:14px">罗盘后台数据 · 采样时间 ${date(latest.time)}${stale ? ' · 当前为历史快照' : ''}</div>${errors.length ? `<div class="rpa-error-box">部分数据尚未取得：${errors.map(([k,v]) => esc(k + ' · ' + v.error)).join('；')}</div>` : ''}<div class="rpa-metrics">${latest.metrics.map(m => `<div class="rpa-metric"><span>${esc(m.label)}</span><strong>${esc(m.display)}</strong><small>${esc(m.unit || '')}</small></div>`).join('')}</div><div class="rpa-heading"><h2>本机采样趋势</h2><select class="filter" id="rpaMetric" aria-label="趋势指标">${latest.metrics.map(m => `<option value="${esc(m.key)}" ${m.key === metric ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></div><div id="rpaChart">${chart(data.history, metric)}</div><p class="rpa-note">金额、时长和比例按接口原值展示，单位以返回值为准；缺失值显示“—”。趋势仅包含这台电脑保存的采样。</p><div class="rpa-heading" style="margin-top:25px"><h2>商品表现</h2><span class="panel-subtitle">${latest.products.length} 个商品</span></div><div class="table-wrap rpa-product-wrap"><table><thead><tr><th>商品</th><th>成交金额</th><th>成交订单</th><th>商品点击人数</th><th>库存</th></tr></thead><tbody>${latest.products.length ? latest.products.map(p => `<tr><td class="rpa-product-name">${esc(p.name)}<div class="account-id">${esc(p.id)}</div></td><td>${value(p.metrics.pay_amt)}</td><td>${value(p.metrics.pay_combo_cnt)}</td><td>${value(p.metrics.product_click_ucnt)}</td><td>${value(p.metrics.stock_cnt)}</td></tr>`).join('') : '<tr><td colspan="5"><div class="table-empty">本次采样没有可展示的商品数据。</div></td></tr>'}</tbody></table></div>${historical}`;
-    $('rpaDetail').insertAdjacentHTML('beforeend', hourlyMarkup(data.hourly));
-    $('rpaMetric').addEventListener('change', () => { metric = $('rpaMetric').value; $('rpaChart').innerHTML = chart(data.history, metric); });
+    const report = data.historyReport;
+    const endpoints = Object.values(latest?.endpoints || {});
+    const reportEndpoints = Object.values(report?.endpoints || {});
+    const hourly = Array.isArray(data.hourly) ? data.hourly : [];
+    const official = hourly.filter(item => item.grain === '官方小时');
+    const boundaries = hourly.filter(item => item.grain === '边界快照');
+    const sourceStatus = rows => rows.length ? `${rows.filter(item => item.status === '已读取').length}/${rows.length} 条已读取` : '尚无记录';
+    const failed = endpoints.filter(item => !item.ok).length;
+    const stale = latest && Date.now() - Date.parse(latest.time) > (account()?.interval || 3600) * 3000;
+    const canReadHistory = data.room?.source === 'compass_history' || data.room?.state === 'ended' || !!report;
+    const busy = account()?.historyBusy || actionBusy || !!retryAfter(account());
+    $('rpaDetail').innerHTML = `<div class="rpa-collection-detail"><p>实时采集：${latest ? `${endpoints.length ? `${endpoints.length - failed}/${endpoints.length} 个接口成功` : '接口状态未返回'} · 采样 ${esc(date(latest.time))}${stale ? ' · 快照已过期' : ''}` : '尚无实时采样'}${failed ? ` · ${failed} 个接口失败` : ''}</p><p>历史报表读取：${report ? `${reportEndpoints.length ? `${reportEndpoints.filter(item => item.ok).length}/${reportEndpoints.length} 个接口成功` : '接口状态未返回'} · ${esc(date(report.retrievedAt))}` : '尚未读取'}</p><p>准确性校验：${failed || reportEndpoints.some(item => !item.ok) ? '部分来源失败，待核对' : '来源与同场指标仍待真实对账'}；缺失不作零值。</p><p>官方小时：${sourceStatus(official)} · 边界快照：${sourceStatus(boundaries)}。两者口径不同，不作直接相减。</p><div class="button-row">${canReadHistory ? `<button class="btn small" data-rpa-action="history-report" type="button" ${busy ? 'disabled' : ''}>${report ? '重新读取历史报表' : '读取历史报表'}</button>` : ''}<button type="button" class="btn small" data-rpa-hourly-refresh title="读取当前千川户的官方分时报表">刷新千川分时</button></div></div>`;
   }
   async function loadDetail() {
     if (!room || !$('rpaDetail')) return;
@@ -610,7 +439,7 @@
       const data = await apiRequest(`/api/rpa/session?account=${encodeURIComponent(selected)}&room=${encodeURIComponent(room)}`);
       if (version !== detailVersion) return;
       currentDetail = data;
-      if (document.activeElement?.id !== 'rpaMetric') renderDetail(data);
+      renderCollectionDetail(data);
     } catch (e) { if (version === detailVersion) $('rpaDetail').innerHTML = `<div class="rpa-error-box">${esc(e.message)}</div>`; }
   }
   async function loadRooms() {
@@ -656,7 +485,7 @@
       }
       render();
       status(`本机采集服务已连接 · ${state.accounts.length} 个账号 · 历史采样最多保留 ${state.retentionDays} 天`);
-      if (account()) { await loadRooms(); await loadSummary(); }
+      if (account()) await loadRooms();
     } catch (e) { status(e.message, true); }
     finally { loading = null; }
     })();
@@ -977,7 +806,7 @@
     if (item) {
       selected = item.dataset.rpaAccount; room = ''; roomPage = 0; roomPageView = 0; roomList = null;
       detailVersion++; roomListVersion++; summaryVersion++; summaryKey = ''; render();
-      if (workspaceView === 'settings') { loadRooms(); loadSummary(); }
+      if (workspaceView === 'settings') loadRooms();
       else loadAccountSummary(selected);
       return;
     }
@@ -1016,7 +845,7 @@
       if (changeRange(start,end)) {
         accountSummaries.clear(); summaryVersion++; summaryKey=''; roomPageView=0; renderWorkspaceView();
         for (const item of selectedAccounts()) loadAccountSummary(item.id);
-        if (workspaceView==='settings') { if ($('rpaHistoryStart')) $('rpaHistoryStart').value=start; if ($('rpaHistoryEnd')) $('rpaHistoryEnd').value=end; loadSummary(); }
+        if (workspaceView==='settings') { if ($('rpaHistoryStart')) $('rpaHistoryStart').value=start; if ($('rpaHistoryEnd')) $('rpaHistoryEnd').value=end; }
       } else renderWorkspaceView();
       return;
     }
@@ -1042,7 +871,7 @@
     if (target.matches('[data-aggregation]')) { aggregationMode=target.value; roomPageView=0; renderWorkspaceView(); }
   });
   window.LiveRpa = { refresh };
-  if (!['accounts','rooms','settings'].includes(workspaceView)) workspaceView = 'accounts';
+  workspaceView = 'settings';
   setRangePreset('30');
   refreshCredentials();
   setInterval(() => { if (currentView === 'business' && !document.hidden) refresh(); }, 5000);

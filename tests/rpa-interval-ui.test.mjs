@@ -5,7 +5,7 @@ import path from 'node:path';
 
 const script = fs.readFileSync(path.join(import.meta.dirname, '..', 'rpa-ui.js'), 'utf8');
 const start = script.indexOf('  function renderLegacy() {');
-const end = script.indexOf('  function renderSummary() {', start);
+const end = script.indexOf('  function renderCollectionDetail(data) {', start);
 assert.ok(start >= 0 && end > start, 'business account renderer exists');
 const business = script.slice(start, end);
 
