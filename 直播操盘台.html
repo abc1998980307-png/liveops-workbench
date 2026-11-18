@@ -475,6 +475,35 @@
           <div class="page-head"><div><div class="eyebrow">LIVE BUSINESS & REVIEW</div><h1>账号连接与采集</h1><p class="page-desc">查看平台连接、采集校验与飞书交付状态。</p></div></div>
           <div id="businessDataPane">
             <div class="business-connect-row"><a class="btn small" href="#store-connection">前往店铺连接</a></div>
+            <section class="rpa-provider-section" aria-labelledby="rpaCoverageTitle">
+              <div class="rpa-provider-heading"><h2 id="rpaCoverageTitle">数据源连接与覆盖</h2></div>
+              <div class="rpa-provider-grid rpa-coverage-grid">
+                <article class="rpa-provider-card">
+                  <h3>直播号（电商罗盘）</h3>
+                  <dl class="rpa-coverage-fields">
+                    <dt>连接与采集</dt><dd id="rpaCoverageCompassStatus">状态待确认</dd>
+                    <dt>最近一次成功采集</dt><dd id="rpaCoverageCompassTime">尚无记录</dd>
+                    <dt>缺失原因</dt><dd id="rpaCoverageCompassReason">尚未读取所选罗盘账号的采集状态。</dd>
+                  </dl>
+                </article>
+                <article class="rpa-provider-card">
+                  <h3>店铺订单</h3>
+                  <dl class="rpa-coverage-fields">
+                    <dt>连接与采集</dt><dd>平台未接通 · 不可采集</dd>
+                    <dt>最近一次成功采集</dt><dd>不可用</dd>
+                    <dt>缺失原因</dt><dd id="opsStoreCoverageReason">仅支持本机登记；尚未读取登记状态，未接入平台订单。</dd>
+                  </dl>
+                </article>
+                <article class="rpa-provider-card">
+                  <h3>千川投放</h3>
+                  <dl class="rpa-coverage-fields">
+                    <dt>连接与采集</dt><dd id="rpaCoverageQianchuanStatus">状态待确认</dd>
+                    <dt>最近一次成功采集</dt><dd id="rpaCoverageQianchuanTime">尚无记录</dd>
+                    <dt>缺失原因</dt><dd id="rpaCoverageQianchuanReason">尚未读取本机的官方分时采集记录。</dd>
+                  </dl>
+                </article>
+              </div>
+            </section>
             <section class="rpa-provider-section" id="rpaProviders" aria-label="数据源登录">
               <div class="rpa-provider-heading"><h2>数据源登录</h2></div>
               <div class="rpa-provider-grid">

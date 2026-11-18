@@ -176,6 +176,14 @@ export class Store {
   latestHourlyRead(account, room, source) {
     return this.db.prepare('SELECT MAX(sampled_at) AS sampledAt FROM hourly_metrics WHERE account=? AND room=? AND source=?').get(account, room, source)?.sampledAt || null;
   }
+  qianchuanHourlyCoverage() {
+    return this.db.prepare(`SELECT
+      MAX(CASE WHEN json_extract(json,'$.status')='已读取'
+        AND json_extract(json,'$.valueKind')='官方值'
+        AND json_type(json,'$.value') IN ('integer','real') THEN sampled_at END) AS lastCollectedAt,
+      MAX(CASE WHEN json_extract(json,'$.status')='失败' THEN sampled_at END) AS lastFailedAt
+      FROM hourly_metrics WHERE source='巨量千川' AND metric='stat_cost'`).get();
+  }
   detail(account, room, raw = false) {
     this.account(account);
     const latest = this.db.prepare('SELECT time,json,raw FROM snapshots WHERE account=? AND room=? ORDER BY id DESC LIMIT 1').get(account, room);

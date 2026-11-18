@@ -6,6 +6,7 @@
   const reload = document.getElementById("opsStoreRefresh");
   const formStatus = document.getElementById("opsStoreStatus");
   const listStatus = document.getElementById("opsStoreListStatus");
+  const coverageReason = document.getElementById("opsStoreCoverageReason");
   const field = name => form.elements.namedItem(name);
   const workspace = "/api/operations-workspace";
   const platforms = new Map([["douyin", "抖店"], ["kuaishou", "快手小店"], ["wechat", "微信小店"]]);
@@ -71,9 +72,13 @@
       if (!Array.isArray(result.stores)) throw new Error("本机服务未返回店铺列表");
       stores = [...result.stores].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
       renderStores();
+      if (coverageReason) coverageReason.textContent = stores.length
+        ? "店铺仅在本机登记；未授权平台，未接入订单数据。"
+        : "尚未在本机登记店铺，也未接入平台订单。";
       setStatus(listStatus, "");
       return true;
     }).catch(() => {
+      if (coverageReason) coverageReason.textContent = "读取本机登记失败；平台订单仍未接入。";
       setStatus(listStatus, "读取店铺失败，请刷新列表重试。", true);
       return false;
     }).finally(() => {

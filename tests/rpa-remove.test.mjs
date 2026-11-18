@@ -87,3 +87,32 @@ test('last successful Qianchuan check remains visible after collector restart', 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Qianchuan coverage separates saved official hours, failures and login checks', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'liveops-status-'));
+  const store = new Store(root);
+  const collector = new Collector(store, { close: async () => {} });
+  const coverage = () => ({...collector.state().qianchuanHourlyCoverage});
+  try {
+    store.saveQianchuanLastSuccessAt('2026-06-01T12:00:00.000Z');
+    assert.deepEqual(coverage(), {lastCollectedAt:null, lastFailedAt:null});
+
+    const account = store.create('合成账号');
+    const room = {id:'fixture-room', state:'ended'};
+    store.saveRoom(account.id, room);
+    const row = {account:account.id, room:room.id, sessionKey:'fixture-session', hourStart:'2026-06-01 08:00',
+      metricKey:'stat_cost', source:'巨量千川', version:'fixture'};
+    const lastCollectedAt = '2026-06-01T08:00:00.000Z', lastFailedAt = '2026-06-01T09:00:00.000Z';
+    store.saveHourly([
+      {...row, sampledAt:lastFailedAt, version:'fixture-failed', status:'失败', value:null},
+      {...row, sampledAt:'2026-06-01T10:00:00.000Z', source:'电商罗盘', status:'已读取', valueKind:'官方值', value:0},
+      {...row, sampledAt:'2026-06-01T11:00:00.000Z', version:'fixture-empty', status:'已读取', valueKind:'官方值', value:null},
+    ]);
+    assert.deepEqual(coverage(), {lastCollectedAt:null, lastFailedAt});
+    store.saveHourly([{...row, sampledAt:lastCollectedAt, status:'已读取', valueKind:'官方值', value:0}]);
+    assert.deepEqual(coverage(), {lastCollectedAt, lastFailedAt});
+  } finally {
+    await collector.close();
+    fs.rmSync(root, {recursive:true, force:true});
+  }
+});

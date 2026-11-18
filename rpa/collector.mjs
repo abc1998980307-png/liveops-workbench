@@ -91,7 +91,8 @@ export class Collector {
     return { saved: rows.length, room: roomId, sampledAt: new Date().toISOString() };
   }
   state() {
-    return { ready: true, targetName: this.store.targetName(), accounts: this.store.accounts().map(a => ({ ...a, busy: this.busy.has(a.id), historyBusy: this.historyBusy.has(a.id), history: this.store.historyProgress(a.id), historyBatch: this.store.historyBatch(a.id), nextSync: a.enabled ? new Date(this.next.get(a.id) || Date.now()).toISOString() : null, rooms: this.store.rooms(a.id) })), events: this.store.events(), retentionDays: 30, historyBounds: historyBounds() };
+    return { ready: true, targetName: this.store.targetName(), accounts: this.store.accounts().map(a => ({ ...a, busy: this.busy.has(a.id), historyBusy: this.historyBusy.has(a.id), history: this.store.historyProgress(a.id), historyBatch: this.store.historyBatch(a.id), nextSync: a.enabled ? new Date(this.next.get(a.id) || Date.now()).toISOString() : null, rooms: this.store.rooms(a.id) })), events: this.store.events(), retentionDays: 30, historyBounds: historyBounds(),
+      qianchuanHourlyCoverage: this.store.qianchuanHourlyCoverage() };
   }
   pause(id, message = '已暂停自动同步') {
     const a = this.store.accounts().find(account => account.id === id);

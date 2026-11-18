@@ -23,6 +23,11 @@ test('business only shows account connections and collection, without the local 
   assert.match(pane, /id="rpaProviders"/);
   assert.match(pane, /id="rpaIdentity"/);
   assert.match(pane, /id="feishuWorkspace"/);
+  const coverage = slice(pane, 'aria-labelledby="rpaCoverageTitle"', 'id="rpaProviders"');
+  assert.deepEqual(Array.from(coverage.matchAll(/<h3>([^<]+)<\/h3>/g), match => match[1]),
+    ['直播号（电商罗盘）', '店铺订单', '千川投放']);
+  assert.equal(Array.from(coverage.matchAll(/最近一次成功采集/g)).length, 3);
+  assert.match(coverage, /店铺订单[\s\S]*平台未接通 · 不可采集[\s\S]*最近一次成功采集<\/dt><dd>不可用/);
   assert.match(pane, /id="store-connection"[\s\S]*平台店铺未接通[\s\S]*仅支持本机登记。保存资料不会授权平台或同步店铺数据。/);
   assert.match(pane, /本机已登记店铺/);
   assert.match(operations, /本机已登记 · .* · 平台未接通/);
@@ -53,6 +58,7 @@ function routingHarness(hash) {
     ...views, ...['breadcrumbTitle', 'store-connection'].map(node),
   ].map(item => [item.id, item]));
   const calls = [];
+  const refreshes = [];
   ids['store-connection'].focus = () => calls.push('focus');
   ids['store-connection'].scrollIntoView = () => calls.push('stores');
   const location = {protocol: 'http:', hash};
@@ -72,6 +78,9 @@ function routingHarness(hash) {
     window: {
       location, addEventListener: (name, fn) => { listeners[name] = fn; },
       scrollTo: () => calls.push('top'),
+      LiveRpa: {refresh: () => refreshes.push('rpa')},
+      LiveFeishu: {refresh: () => refreshes.push('feishu')},
+      LiveOperations: {refresh: () => refreshes.push('stores')},
     },
     history: {replaceState: (_state, _title, hash) => { location.hash = hash; }},
     matchMedia: () => ({matches: true}),
@@ -83,15 +92,16 @@ function routingHarness(hash) {
     assert.equal(nav.find(button => button.id === 'business').attrs['aria-current'], 'page');
     assert.equal(ids.breadcrumbTitle.textContent, '账号连接与采集');
     assert.deepEqual(calls.splice(0), scrolling);
+    assert.deepEqual(refreshes.splice(0), ['rpa', 'feishu', 'stores']);
   };
   const click = (entrySelector, button) => listeners.click({target: {
     closest: selector => selector.split(/,\s*/).includes(entrySelector) ? button : null,
   }});
-  return {location, listeners, calls, expectBusiness, click};
+  return {location, listeners, calls, refreshes, expectBusiness, click};
 }
 
 test('legacy operations bookmarks and buttons still open and focus store connection', () => {
-  const {location, listeners, calls, expectBusiness, click} = routingHarness('#operations');
+  const {location, listeners, calls, refreshes, expectBusiness, click} = routingHarness('#operations');
   const expectStores = () => expectBusiness('#store-connection', ['focus', 'stores']);
   expectStores();
   for (const hash of ['#operations/stores', '#operations?tab=team', '#operations#ops-brands', '#ops-overview',
@@ -104,6 +114,7 @@ test('legacy operations bookmarks and buttons still open and focus store connect
     location.hash = '#business';
     listeners.hashchange();
     assert.deepEqual(calls.splice(0), ['top']);
+    assert.deepEqual(refreshes.splice(0), ['rpa', 'feishu', 'stores']);
     click(selector, {dataset});
     expectStores();
   }
@@ -138,6 +149,102 @@ test('user guidance uses the account connection heading and keeps the Feishu tab
   }
   assert.match(html, /直播场次与经营数据/);
   assert.match(feishu, /打开直播经营数据表/);
+});
+
+function coverageHarness() {
+  const nodes = new Map();
+  const $ = id => {
+    if (!nodes.has(id)) nodes.set(id, {textContent:''});
+    return nodes.get(id);
+  };
+  const context = {
+    $, state: {accounts: [], qianchuanHourlyCoverage: {lastCollectedAt:null, lastFailedAt:null}},
+    qianchuanState:'unknown', qianchuanCheckUnavailable:false, coverageUnavailable:false, qianchuanAccount:null,
+    qianchuanLabels:{logged_in:'已登录', unknown:'待确认'}, date: value => value,
+    document:{querySelector: () => null},
+  };
+  context.account = () => context.state.accounts[0];
+  vm.runInNewContext(`
+    ${slice(rpa, '  const verified =', '  const uncertain =')}
+    ${slice(rpa, '  function renderCoverage() {', '  function render() {')}
+    ${slice(rpa, '  function showQianchuanStatus(', '  function renderCredentials() {')}
+  `, context);
+  const read = source => ['Status', 'Time', 'Reason'].map(field => $(`rpaCoverage${source}${field}`).textContent);
+  return {context, read, render: context.renderCoverage, providerStatus: context.showQianchuanStatus};
+}
+
+test('empty coverage and opened or logged-in backends do not imply data connection', () => {
+  const {context, read, render, providerStatus} = coverageHarness();
+  render();
+  assert.deepEqual(read('Compass'), ['未接通 · 不可采集', '尚无记录', '尚未添加罗盘账号。']);
+  assert.deepEqual(read('Qianchuan'), ['未接通 · 可采集未确认', '尚无记录', '尚未取得千川官方分时记录。']);
+  context.state.accounts = [{state:'ready', enabled:true, opened:true}];
+  providerStatus({state:'logged_in', lastSuccessAt:'2026-06-01T08:00:00Z'});
+  assert.deepEqual(read('Compass'), ['未接通 · 不可采集', '尚无记录', '所选罗盘账号尚未核验达人。']);
+  assert.deepEqual(read('Qianchuan'), ['未接通 · 可采集未确认', '尚无记录', '尚未取得千川官方分时记录。官网登录仅确认会话。']);
+  context.state.targetName = '合成直播号';
+  Object.assign(context.state.accounts[0], {observedName:'合成直播号', observedUidMatchesStored:true,
+    verifiedAt:'2026-06-01T08:00:00Z'});
+  render();
+  assert.deepEqual(read('Compass'), ['未接通 · 不可采集', '尚无记录', '罗盘账号已核验，尚无成功采集记录。']);
+});
+
+test('coverage uses only saved successful collection times and explains current failures', () => {
+  const {context, read, render, providerStatus} = coverageHarness();
+  const lastSync = '2026-06-01T08:00:00Z', lastCollectedAt = '2026-06-01T09:00:00Z';
+  const format = value => new Date(value).toLocaleString('zh-CN', {dateStyle:'medium', timeStyle:'medium'});
+  const account = {state:'partial', enabled:true, observedName:'合成直播号', observedUidMatchesStored:true,
+    verifiedAt:'2026-06-01T10:00:00Z', lastSync};
+  context.state = {targetName:'合成直播号', accounts:[account],
+    qianchuanHourlyCoverage:{lastCollectedAt, lastFailedAt:'2026-06-01T11:00:00Z'}};
+  providerStatus({state:'logged_in', lastSuccessAt:'2026-06-01T12:00:00Z'});
+  assert.deepEqual(read('Compass'), ['已接通 · 部分可采集', format(lastSync), '部分罗盘数据接口失败。']);
+  const [qStatus, qTime, qReason] = read('Qianchuan');
+  assert.equal(qStatus, '曾采集 · 当前可采集未确认');
+  assert.equal(qTime, format(lastCollectedAt));
+  assert.match(qReason, /未取得千川官方分时数据/);
+  account.state = 'ready';
+  render();
+  assert.equal(read('Compass')[0], '已接通 · 可采集');
+  account.state = 'error';
+  render();
+  assert.deepEqual(read('Compass'), ['曾采集 · 当前不可采集', format(lastSync), '罗盘最近一次采集失败。']);
+  context.coverageUnavailable = true;
+  providerStatus(null, true);
+  assert.match(read('Compass')[2], /读取本机罗盘采集状态失败/);
+  assert.match(read('Qianchuan')[2], /读取本机千川分时采集状态失败.*官网会话状态读取失败/);
+});
+
+test('store registration describes local metadata without implying order collection', async () => {
+  const create = () => ({
+    textContent:'', children:[], classList:{toggle() {}}, addEventListener() {}, setAttribute() {},
+    replaceChildren() { this.children = []; }, append(...children) { this.children.push(...children); },
+  });
+  const nodes = new Map();
+  const getElementById = id => {
+    if (!nodes.has(id)) nodes.set(id, create());
+    return nodes.get(id);
+  };
+  let result = {stores:[]};
+  const window = {};
+  vm.runInNewContext(operations, {
+    document:{getElementById, createElement:create}, window, currentView:'monitor',
+    fetch: async (path, options) => {
+      assert.equal(path, '/api/operations-workspace');
+      assert.equal(options, undefined);
+      return {ok:!!result, json:async () => result || {}};
+    },
+  });
+  const reason = getElementById('opsStoreCoverageReason');
+  assert.equal(await window.LiveOperations.refresh(), true);
+  assert.match(reason.textContent, /尚未在本机登记店铺.*未接入平台订单/);
+  result = {stores:[{name:'合成店铺', platform:'douyin', active:true}]};
+  assert.equal(await window.LiveOperations.refresh(), true);
+  assert.match(reason.textContent, /仅在本机登记.*未接入订单数据/);
+  assert.match(getElementById('opsStoreRows').children[0].children[0].children[2].textContent, /平台未接通/);
+  result = null;
+  assert.equal(await window.LiveOperations.refresh(), false);
+  assert.match(reason.textContent, /读取本机登记失败.*平台订单仍未接入/);
 });
 
 test('collection detail shows coverage and source state without rendering business metrics', () => {

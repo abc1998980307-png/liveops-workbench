@@ -23,6 +23,12 @@
 .rpa-provider-heading h2 { margin:0; font-size:16px; }
 .rpa-provider-heading p { margin:5px 0 0; color:var(--muted); font-size:12px; line-height:1.6; }
 .rpa-provider-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.rpa-coverage-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.rpa-coverage-grid h3 { margin:0; font-size:13px; }
+.rpa-coverage-fields { display:grid; gap:4px; margin:12px 0 0; font-size:12px; line-height:1.5; }
+.rpa-coverage-fields dt { margin-top:4px; color:var(--muted); }
+.rpa-coverage-fields dd { margin:0; overflow-wrap:anywhere; }
+.rpa-coverage-fields dd:first-of-type { font-weight:600; }
 .rpa-provider-card { min-width:0; padding:15px; border:1px solid var(--line); border-radius:5px; background:var(--surface); }
 .rpa-provider-card-head { display:flex; align-items:center; gap:10px; }
 .rpa-provider-card-head > div { min-width:0; flex:1; }

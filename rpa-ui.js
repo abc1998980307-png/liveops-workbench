@@ -5,6 +5,7 @@
   let historySummary = null, summaryKey = '', summaryVersion = 0;
   let egoLoading = null;
   let qianchuanState = 'unknown', qianchuanLoading = null;
+  let coverageUnavailable = false, qianchuanCheckUnavailable = false;
   let qianchuanAccount = null, qianchuanAccountLoading = null;
   let credentials = null, credentialsLoading = null;
   let workspaceView = 'settings';
@@ -296,9 +297,65 @@
     if (!$('rpaLegacyHost')) host.innerHTML = '<div id="rpaLegacyHost"></div>';
     renderLegacy();
   }
+  function renderCoverage() {
+    const hasTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
+    const write = (source, status, time, reason) => {
+      $(`rpaCoverage${source}Status`).textContent = status;
+      $(`rpaCoverage${source}Time`).textContent = hasTime(time)
+        ? new Date(time).toLocaleString('zh-CN', {dateStyle:'medium', timeStyle:'medium'}) : '尚无记录';
+      $(`rpaCoverage${source}Reason`).textContent = reason;
+    };
+    const a = coverageUnavailable ? null : account();
+    const collected = hasTime(a?.lastSync);
+    const blocked = {
+      needs_login: '罗盘尚未登录或会话已失效，需核验达人。',
+      account_changed: '罗盘达人与指定直播号不一致，或尚未指定直播号。',
+      loading: '罗盘页面尚未就绪。',
+      network: '罗盘网络请求失败。',
+      non_json: '罗盘接口未返回有效数据。',
+      forbidden: '当前罗盘账号没有数据权限。',
+      identity_unknown: '暂无法核验罗盘达人。',
+      rate_limited: '罗盘请求受限，正在等待重试。',
+      error: '罗盘最近一次采集失败。',
+    };
+    let compassStatus = collected ? '曾采集 · 当前不可采集' : '未接通 · 不可采集';
+    let compassReason = coverageUnavailable ? '读取本机罗盘采集状态失败。' : '尚未添加罗盘账号。';
+    if (a) {
+      if (blocked[a.state]) compassReason = blocked[a.state];
+      else if (!verified(a) || a.observedUidMatchesStored !== true) compassReason = '所选罗盘账号尚未核验达人。';
+      else if (!state.targetName || a.observedName !== state.targetName) compassReason = blocked.account_changed;
+      else if (!a.enabled) {
+        compassStatus = collected ? '曾采集 · 自动采集已暂停' : '未接通 · 自动采集已暂停';
+        compassReason = '所选罗盘账号已核验，自动同步已暂停。';
+      } else if (!collected) compassReason = '罗盘账号已核验，尚无成功采集记录。';
+      else if (a.state === 'partial') {
+        compassStatus = '已接通 · 部分可采集';
+        compassReason = '部分罗盘数据接口失败。';
+      } else if (a.state === 'ready') {
+        compassStatus = '已接通 · 可采集';
+        compassReason = '罗盘已有成功读取记录；没有直播场次时只确认目录，不代表逐场指标已覆盖。';
+      } else compassReason = '当前采集状态未确认。';
+    }
+    write('Compass', compassStatus, a?.lastSync, compassReason);
+
+    const hourly = coverageUnavailable ? null : state?.qianchuanHourlyCoverage;
+    const last = hourly?.lastCollectedAt;
+    const failed = hasTime(hourly?.lastFailedAt) && (!hasTime(last) || Date.parse(hourly.lastFailedAt) > Date.parse(last));
+    const qStatus = hasTime(last) ? '曾采集 · 当前可采集未确认' : '未接通 · 可采集未确认';
+    let qReason;
+    if (!hourly) qReason = coverageUnavailable ? '读取本机千川分时采集状态失败。' : '本机未提供官方分时采集状态。';
+    else if (failed) qReason = '最近记录未取得千川官方分时数据：接口失败或未返回有效小时记录。';
+    else if (hasTime(last)) qReason = '本机有官方分时记录；无法据此确认当前户或全部时段已覆盖。';
+    else qReason = '尚未取得千川官方分时记录。';
+    if (qianchuanCheckUnavailable) qReason += '官网会话状态读取失败。';
+    else if (qianchuanState === 'logged_in') qReason += '官网登录仅确认会话。';
+    else if (qianchuanState === 'needs_login') qReason += '官网未登录或会话已失效。';
+    write('Qianchuan', qStatus, last, qReason);
+  }
   function render() {
     ensureWorkspaceShell();
     if (state.accounts.length && !account()) selected = state.accounts[0].id;
+    renderCoverage();
     renderProviderStatus();
     renderIdentity();
     if (!state.accounts.length) {
@@ -350,7 +407,7 @@
     if (renderedAccount !== selected || !$('rpaAccountList')) {
       const bounds = state.historyBounds || { earliest: '', latest: '' };
       const startDate = a.history?.startDate || bounds.earliest, endDate = a.history?.endDate || bounds.latest;
-      $('rpaLegacyHost').innerHTML = `<div class="rpa-layout"><aside class="panel"><div class="panel-head"><div class="panel-title">已连接账号</div><span class="panel-subtitle">本机保存</span></div><div id="rpaAccountList"></div></aside><div class="rpa-main"><section class="panel"><div class="rpa-toolbar"><button class="btn primary" data-rpa-action="sync" id="rpaSync">立即同步</button><button class="btn" data-rpa-action="monitor" id="rpaToggle">暂停同步</button><label for="rpaInterval">同步间隔</label><select id="rpaInterval" aria-label="同步间隔" disabled><option value="3600">1 小时</option></select></div><div id="rpaAccountError"></div><div class="rpa-meta" id="rpaMeta"></div></section><section class="panel"><div class="panel-head"><div><div class="panel-title">历史场次目录</div><div class="panel-subtitle">罗盘近 90 天 · 每次读取 10 场</div></div><button class="btn small" data-rpa-action="history" id="rpaHistory">导入历史场次</button></div><div class="panel-body"><div class="rpa-history-dates"><label for="rpaHistoryStart">开始日期<input id="rpaHistoryStart" type="date" min="${esc(bounds.earliest)}" max="${esc(bounds.latest)}" value="${esc(startDate)}"></label><label for="rpaHistoryEnd">结束日期<input id="rpaHistoryEnd" type="date" min="${esc(bounds.earliest)}" max="${esc(endDate)}" value="${esc(endDate)}"></label></div><div class="rpa-note" id="rpaHistoryStatus"></div><p class="rpa-note">此处只导入场次目录。选择已结束场次后，可单独读取历史指标；历史报表写入飞书由下方独立开关控制。</p></div></section><section class="panel"><div class="panel-head"><div class="panel-title">直播场次</div><div class="panel-subtitle">今日发现与本机历史记录</div></div><button class="btn small" data-rpa-action="export" id="rpaExport" disabled>导出本场数据</button></div><div class="panel-body"><label for="rpaRoom" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden">选择直播场次</label><select id="rpaRoom" class="rpa-room-picker"></select><div class="review-link-page"><button class="btn small" id="rpaRoomsPrev" type="button">上一页</button><span class="rpa-note" id="rpaRoomsPage"></span><button class="btn small" id="rpaRoomsNext" type="button">下一页</button></div><div id="rpaDetail"></div></div></section><section class="panel"><div class="panel-head"><div class="panel-title">同步记录</div><div class="panel-subtitle">最近 30 条</div></div><div class="rpa-events" id="rpaEvents"></div></section></div></div>`;
+      $('rpaLegacyHost').innerHTML = `<div class="rpa-layout"><aside class="panel"><div class="panel-head"><div class="panel-title">本机罗盘账号</div><span class="panel-subtitle">本机保存</span></div><div id="rpaAccountList"></div></aside><div class="rpa-main"><section class="panel"><div class="rpa-toolbar"><button class="btn primary" data-rpa-action="sync" id="rpaSync">立即同步</button><button class="btn" data-rpa-action="monitor" id="rpaToggle">暂停同步</button><label for="rpaInterval">同步间隔</label><select id="rpaInterval" aria-label="同步间隔" disabled><option value="3600">1 小时</option></select></div><div id="rpaAccountError"></div><div class="rpa-meta" id="rpaMeta"></div></section><section class="panel"><div class="panel-head"><div><div class="panel-title">历史场次目录</div><div class="panel-subtitle">罗盘近 90 天 · 每次读取 10 场</div></div><button class="btn small" data-rpa-action="history" id="rpaHistory">导入历史场次</button></div><div class="panel-body"><div class="rpa-history-dates"><label for="rpaHistoryStart">开始日期<input id="rpaHistoryStart" type="date" min="${esc(bounds.earliest)}" max="${esc(bounds.latest)}" value="${esc(startDate)}"></label><label for="rpaHistoryEnd">结束日期<input id="rpaHistoryEnd" type="date" min="${esc(bounds.earliest)}" max="${esc(endDate)}" value="${esc(endDate)}"></label></div><div class="rpa-note" id="rpaHistoryStatus"></div><p class="rpa-note">此处只导入场次目录。选择已结束场次后，可单独读取历史指标；历史报表写入飞书由下方独立开关控制。</p></div></section><section class="panel"><div class="panel-head"><div class="panel-title">直播场次</div><div class="panel-subtitle">今日发现与本机历史记录</div></div><button class="btn small" data-rpa-action="export" id="rpaExport" disabled>导出本场数据</button></div><div class="panel-body"><label for="rpaRoom" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden">选择直播场次</label><select id="rpaRoom" class="rpa-room-picker"></select><div class="review-link-page"><button class="btn small" id="rpaRoomsPrev" type="button">上一页</button><span class="rpa-note" id="rpaRoomsPage"></span><button class="btn small" id="rpaRoomsNext" type="button">下一页</button></div><div id="rpaDetail"></div></div></section><section class="panel"><div class="panel-head"><div class="panel-title">同步记录</div><div class="panel-subtitle">最近 30 条</div></div><div class="rpa-events" id="rpaEvents"></div></section></div></div>`;
       $('rpaExport').remove();
       $('rpaHistoryStart').value = startDate;
       $('rpaHistoryStatus').closest('section').insertAdjacentHTML('afterend', `<section class="panel"><div class="panel-head"><div><div class="panel-title">历史报表批量回填</div><div class="panel-subtitle">已保存的结束场次</div></div><div class="rpa-batch-actions"><button class="btn small" id="rpaBatchStart" data-rpa-action="history-batch-start" type="button">开始回填</button><button class="btn small" id="rpaBatchPause" data-rpa-action="history-batch-pause" type="button" hidden>暂停</button></div></div><div class="panel-body"><div class="rpa-note" id="rpaBatchStatus"></div></div></section>`);
@@ -480,19 +537,26 @@
     loading = (async () => {
     try {
       state = await apiRequest('/api/rpa/state');
+      coverageUnavailable = false;
       if (workspaceView === 'rooms' && !roomAccountsInitialized) {
         roomAccounts = new Set(state.accounts.map(item=>item.id)); roomAccountsInitialized = true;
       }
       render();
       status(`本机采集服务已连接 · ${state.accounts.length} 个账号 · 历史采样最多保留 ${state.retentionDays} 天`);
       if (account()) await loadRooms();
-    } catch (e) { status(e.message, true); }
+    } catch (e) {
+      coverageUnavailable = true;
+      renderCoverage();
+      status(e.message, true);
+    }
     finally { loading = null; }
     })();
     return loading;
   }
-  function showQianchuanStatus(result) {
+  function showQianchuanStatus(result, unavailable = false) {
     qianchuanState = qianchuanLabels[result?.state] ? result.state : 'unknown';
+    qianchuanCheckUnavailable = unavailable;
+    renderCoverage();
     const label = qianchuanLabels[qianchuanState];
     const home = $('qianchuanHomeStatus');
     if (home) { home.textContent = label; home.className = `rpa-provider-state ${qianchuanState === 'logged_in' ? 'ready' : 'pending'}`; }
@@ -531,7 +595,7 @@
     if (qianchuanLoading) return qianchuanLoading;
     qianchuanLoading = (async () => {
       try { showQianchuanStatus(await apiRequest('/api/rpa/providers/qianchuan/status')); }
-      catch { showQianchuanStatus({ state:'unknown' }); }
+      catch { showQianchuanStatus(null, true); }
       finally { qianchuanLoading = null; }
     })();
     return qianchuanLoading;
