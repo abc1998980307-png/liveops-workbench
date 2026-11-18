@@ -8,7 +8,6 @@ const root = path.join(import.meta.dirname, '..');
 const rpa = fs.readFileSync(path.join(root, 'rpa-ui.js'), 'utf8');
 const feishu = fs.readFileSync(path.join(root, 'feishu-ui.js'), 'utf8');
 const dependency = fs.readFileSync(path.join(root, 'dependency-ui.js'), 'utf8');
-const recordingSessions = fs.readFileSync(path.join(root, 'recording-sessions-ui.js'), 'utf8');
 const operations = fs.readFileSync(path.join(root, 'operations-ui.js'), 'utf8');
 const html = fs.readFileSync(path.join(root, '直播操盘台.html'), 'utf8');
 const slice = (source, start, end) => {
@@ -23,10 +22,12 @@ test('business only shows account connections and collection, without the local 
   assert.match(pane, /id="rpaProviders"/);
   assert.match(pane, /id="rpaIdentity"/);
   assert.match(pane, /id="feishuWorkspace"/);
+  assert.match(pane, /飞书连接<\/h2>[\s\S]*id="feishuDashboard">一键建看板/);
   const coverage = slice(pane, 'aria-labelledby="rpaCoverageTitle"', 'id="rpaProviders"');
   assert.deepEqual(Array.from(coverage.matchAll(/<h3>([^<]+)<\/h3>/g), match => match[1]),
     ['直播号（电商罗盘）', '店铺订单', '千川投放']);
   assert.equal(Array.from(coverage.matchAll(/最近一次成功采集/g)).length, 3);
+  assert.equal(Array.from(coverage.matchAll(/缺失原因/g)).length, 3);
   assert.match(coverage, /店铺订单[\s\S]*平台未接通 · 不可采集[\s\S]*最近一次成功采集<\/dt><dd>不可用/);
   assert.match(pane, /id="store-connection"[\s\S]*平台店铺未接通[\s\S]*仅支持本机登记。保存资料不会授权平台或同步店铺数据。/);
   assert.match(pane, /本机已登记店铺/);
@@ -40,9 +41,11 @@ test('business only shows account connections and collection, without the local 
   for (const view of ['monitor', 'keywords', 'sources', 'settings']) {
     assert.ok(html.includes(`id="view-${view}"`), `${view} is retained`);
   }
-  assert.doesNotMatch(slice(rpa, '  function ensureWorkspaceShell() {', '  function render() {'), /data-rpa-view="(?:accounts|rooms)"/);
-  assert.doesNotMatch(rpa, /直播数据概览|场次趋势与直播间预览|本机采样趋势|历史经营汇总/);
-  assert.match(rpa, /真实评论源尚未接通/);
+  assert.doesNotMatch(rpa, /data-rpa-view=|直播数据概览|场次趋势与直播间预览|本机采样趋势|历史经营汇总/);
+  const monitor = slice(html, '<section class="view active" id="view-monitor">', '<section class="view" id="view-keywords">');
+  assert.doesNotMatch(monitor, /观看人数|本场成交|当前观看|场次趋势/);
+  assert.doesNotMatch(slice(html, '    function renderDetail() {', '    const validViews ='), /当前观看|本场成交|场次趋势/);
+  assert.doesNotMatch(html, /经营与复盘/);
 });
 
 function routingHarness(hash) {
@@ -96,7 +99,7 @@ function routingHarness(hash) {
   };
   const click = (entrySelector, button) => listeners.click({target: {
     closest: selector => selector.split(/,\s*/).includes(entrySelector) ? button : null,
-  }});
+  }, preventDefault() {}});
   return {location, listeners, calls, refreshes, expectBusiness, click};
 }
 
@@ -124,15 +127,21 @@ test('old sessions bookmarks and buttons fall back to the account connection pag
   const {location, listeners, calls, expectBusiness, click} = routingHarness('#sessions');
   const expectConnections = () => expectBusiness('#business', ['top']);
   expectConnections();
-  location.hash = '#sessions';
-  listeners.hashchange();
-  expectConnections();
+  for (const hash of ['#sessions', '#sessions?tab=review', '#view-sessions', '#businessDataTab', '#businessReviewTab',
+    '#rpaRoom', '#rpaDetail', '#rpaEvents', '#rpaExport', '#live-data', '#sync-records', '#session-export', '#business#rpaEvents']) {
+    location.hash = hash;
+    listeners.hashchange();
+    expectConnections();
+  }
   for (const [selector, button] of [
     ['[data-business-view]', {dataset: {businessView: 'sessions'}}],
     ['[data-view]', {dataset: {view: 'sessions'}}],
     ['[data-go-view]', {dataset: {goView: 'sessions'}}],
     ['#openReview', {id: 'openReview', dataset: {}}],
     ['[data-go-view]', {dataset: {goView: 'business'}}],
+    ['[data-go-view]', {dataset: {goView: 'sync-records'}}],
+    ['[data-rpa-view]', {dataset: {rpaView: 'rooms'}}],
+    ['[data-rpa-action="export"]', {dataset: {rpaAction: 'export'}}],
   ]) {
     location.hash = '#sources';
     listeners.hashchange();
@@ -143,9 +152,9 @@ test('old sessions bookmarks and buttons fall back to the account connection pag
 });
 
 test('user guidance uses the account connection heading and keeps the Feishu table name', () => {
-  for (const source of [html, dependency, feishu, recordingSessions]) {
-    assert.doesNotMatch(source, /经营与复盘\s*→\s*(?:经营数据|连接与采集)/);
-    assert.match(source, /经营与复盘 → 账号连接与采集/);
+  for (const source of [html, dependency, feishu]) {
+    assert.doesNotMatch(source, /经营与复盘\s*→/);
+    assert.match(source, /「账号连接与采集」/);
   }
   assert.match(html, /直播场次与经营数据/);
   assert.match(feishu, /打开直播经营数据表/);
@@ -264,30 +273,6 @@ test('store registration describes local metadata without implying order collect
   assert.match(reason.textContent, /读取本机登记失败.*平台订单仍未接入/);
 });
 
-test('collection detail shows coverage and source state without rendering business metrics', () => {
-  const host = { innerHTML:'' };
-  const code = slice(rpa, '  function renderCollectionDetail(data) {', '  async function loadDetail() {');
-  const context = { $: id => { assert.equal(id, 'rpaDetail'); return host; },
-    account: () => ({ interval:3600 }), actionBusy:false, retryAfter: () => null,
-    date: () => '采样时间', esc: value => String(value), Date };
-  const data = { room:{state:'ended'}, latest:{time:new Date().toISOString(),
-    endpoints:{one:{ok:true},two:{ok:false}}, metrics:[{display:'SHOULD_NOT_RENDER'}]},
-    historyReport:{retrievedAt:new Date().toISOString(), endpoints:{one:{ok:true}},
-      metrics:[{display:'SHOULD_NOT_RENDER'}]}, hourly:[{grain:'官方小时', status:'已读取'},
-        {grain:'边界快照', status:'缺失'}, {grain:'实际采样窗口', status:'已读取',
-          source:'累计快照差值', derivation:'累计快照差值', display:'SHOULD_NOT_RENDER'}] };
-  const render = () => vm.runInNewContext(`${code}\nrenderCollectionDetail(data);`, {...context, data});
-  render();
-  assert.match(host.innerHTML, /部分来源失败，待核对/);
-  assert.match(host.innerHTML, /官方小时：1\/1.*边界快照：0\/1.*累计快照差值：1\/1/);
-  assert.match(host.innerHTML, /读取历史报表|重新读取历史报表/);
-  assert.doesNotMatch(host.innerHTML, /采集千川累计快照/);
-  data.room.state = 'live';
-  render();
-  assert.match(host.innerHTML, /采集千川累计快照/);
-  assert.doesNotMatch(host.innerHTML, /SHOULD_NOT_RENDER|<svg|<table|本机采样趋势|商品表现/);
-});
-
 test('old-table success never marks the new hourly fact sync enabled or verified', () => {
   const code = slice(feishu, '  function safeLink(value) {', '  function refresh() {');
   const host = { innerHTML:'' };
@@ -300,7 +285,8 @@ test('old-table success never marks the new hourly fact sync enabled or verified
     date: value => value || '尚无记录', esc: value => String(value), URL };
   vm.runInNewContext(`${code}\nrender();`, context);
   assert.match(host.innerHTML, /小时事实表交付[\s\S]*未启用 \/ 未验证/);
-  assert.match(host.innerHTML, /本地待交付[\s\S]*等待重试[\s\S]*最后成功/);
+  assert.match(host.innerHTML, /最近交付成功[\s\S]*下次可重试/);
+  assert.doesNotMatch(host.innerHTML, /本地待交付|历史已交付|待同步场次|已同步场次/);
   assert.match(host.innerHTML, /错误：合成失败/);
   assert.match(host.innerHTML, /旧表同步（兼容）/);
   assert.doesNotMatch(host.innerHTML, /href="https:\/\/example\.invalid/);

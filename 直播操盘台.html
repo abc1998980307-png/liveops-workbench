@@ -139,21 +139,9 @@
     .metric-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 12px; border: 1px solid #edf1ef; border-radius: 4px; }
     .metric { padding: 10px 11px; min-width: 0; }
     .metric:nth-child(odd) { border-right: 1px solid #edf1ef; }
-    .metric:nth-child(-n+2) { border-bottom: 1px solid #edf1ef; }
     .metric-label { color: #84918d; font-size: 10px; }
     .metric-value { margin-top: 5px; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
     .metric-value small { color: var(--green); font-size: 9px; font-weight: 550; margin-left: 4px; }
-    .chart-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 17px; color: #687672; font-size: 10px; }
-    .chart-legend { display: flex; gap: 11px; color: #889490; font-size: 9px; }
-    .legend-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--teal); margin-right: 4px; }
-    .legend-dot.orange { background: var(--orange); }
-    .chart-box { height: 104px; width: 100%; margin-top: 8px; overflow: hidden; }
-    .chart-box svg { width: 100%; height: 100%; display: block; }
-    .chart-gridline { stroke: #ebf0ed; stroke-width: 1; }
-    .chart-line-a { fill: none; stroke: var(--teal); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-    .chart-line-b { fill: none; stroke: var(--orange); stroke-width: 1.7; stroke-dasharray: 4 4; stroke-linecap: round; stroke-linejoin: round; }
-    .chart-fill { fill: url(#fillTeal); }
-    .chart-x { fill: #98a49f; font-size: 8px; }
     .detail-actions { display: flex; gap: 8px; margin-top: 10px; }
     .detail-actions .btn { flex: 1; }
     .bottom-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(320px, .85fr); gap: 16px; margin-top: 16px; }
@@ -356,7 +344,7 @@
       <div class="nav-label">工作台</div>
       <nav class="nav-list" aria-label="主导航">
         <button class="nav-button active" data-view="monitor" aria-current="page"><svg class="ui-icon" aria-hidden="true"><use href="#icon-monitor"/></svg><span>直播监控</span><span class="nav-count" id="navLiveCount">00</span></button>
-        <button class="nav-button" data-view="business"><svg class="ui-icon" aria-hidden="true"><use href="#icon-business"/></svg><span>经营与复盘</span><span class="nav-count">罗盘</span></button>
+        <button class="nav-button" data-view="business"><svg class="ui-icon" aria-hidden="true"><use href="#icon-business"/></svg><span>账号连接与采集</span></button>
         <button class="nav-button" data-view="keywords"><svg class="ui-icon" aria-hidden="true"><use href="#icon-keywords"/></svg><span>热词洞察</span></button>
       </nav>
       <div class="nav-label" style="margin-top:20px">设置</div>
@@ -388,7 +376,7 @@
             <div><div class="recorder-heading">本机录制器 <span class="recorder-status" data-recorder-status role="status">检查中</span></div><p class="recorder-description" data-recorder-summary>连接后可在账号详情中开启直播监测与录制。</p></div>
             <div class="button-row recorder-controls"><button class="btn primary" data-recorder-action="start" disabled>启动并连接</button><button class="btn" data-recorder-action="check">检查连接</button><button class="btn" data-go-view="settings">录制器设置</button></div>
           </div>
-          <div class="notice" id="serviceNotice"><div><strong>数据口径：</strong>开播状态与录制由本机 bililive-go 提供；热点榜来自 DailyHotApi。两者都不是成交数据源，观看人数和 GMV 需要另行授权接入。</div><button class="notice-close" id="dismissNotice" aria-label="关闭">×</button></div>
+          <div class="notice" id="serviceNotice"><div><strong>数据来源：</strong>开播状态与录制由本机 bililive-go 提供；热点榜来自 DailyHotApi。</div><button class="notice-close" id="dismissNotice" aria-label="关闭">×</button></div>
           <div class="stats">
             <div class="stat"><svg class="stat-icon" aria-hidden="true"><use href="#icon-accounts"/></svg><div class="stat-label">监控账号 <span class="stat-note">自有 + 竞品</span></div><div class="stat-value" id="statAccounts">0 <span class="stat-note">个账号</span></div></div>
             <div class="stat"><svg class="stat-icon" aria-hidden="true"><use href="#icon-monitor"/></svg><div class="stat-label">当前直播 <span class="stat-note up">本机采集器</span></div><div class="stat-value" id="statLive">0 <span class="stat-note">场</span></div></div>
@@ -409,7 +397,7 @@
                 </div>
                 <div class="table-wrap">
                   <table>
-                    <thead><tr><th>账号</th><th>类型</th><th>状态</th><th>观看人数</th><th>本场成交</th><th>录制</th><th></th></tr></thead>
+                    <thead><tr><th>账号</th><th>类型</th><th>状态</th><th>录制</th><th></th></tr></thead>
                     <tbody id="accountRows"></tbody>
                   </table>
                 </div>
@@ -430,7 +418,7 @@
               <div class="panel-body"><div class="source-list" id="sourceMiniList"></div></div>
             </section>
           </div>
-          <div class="footer-note">开播与录制状态读取本机 bililive-go；热点榜读取 DailyHotApi。成交与观看人数未接入时显示为空。</div>
+          <div class="footer-note">开播与录制状态读取本机 bililive-go；热点榜读取 DailyHotApi。</div>
         </section>
 
         <section class="view" id="view-keywords">
@@ -472,7 +460,7 @@
         </section>
 
         <section class="view" id="view-business">
-          <div class="page-head"><div><div class="eyebrow">LIVE BUSINESS & REVIEW</div><h1>账号连接与采集</h1><p class="page-desc">查看平台连接、采集校验与飞书交付状态。</p></div></div>
+          <div class="page-head"><div><div class="eyebrow">ACCOUNT CONNECTIONS</div><h1>账号连接与采集</h1><p class="page-desc">查看平台连接、采集校验与飞书交付状态。</p></div></div>
           <div id="businessDataPane">
             <div class="business-connect-row"><a class="btn small" href="#store-connection">前往店铺连接</a></div>
             <section class="rpa-provider-section" aria-labelledby="rpaCoverageTitle">
@@ -521,6 +509,9 @@
                 </article>
               </div>
             </section>
+            <section class="rpa-identity" id="rpaIdentity" aria-label="罗盘账号校正"></section>
+            <div id="rpaStatus" class="rpa-status" role="status" aria-live="polite">正在连接本机采集服务…</div>
+            <div id="rpaWorkspace"></div>
             <section id="store-connection" tabindex="-1" aria-labelledby="storeConnectionTitle">
               <h2 class="store-connection-title" id="storeConnectionTitle">店铺连接</h2>
               <p class="ops-note"><strong>平台店铺未接通。</strong>抖店、快手小店和微信小店目前仅支持本机登记。保存资料不会授权平台或同步店铺数据。</p>
@@ -546,20 +537,22 @@
                 </div>
               </div>
             </section>
-            <section class="rpa-identity" id="rpaIdentity" aria-label="罗盘账号校正"></section>
-            <div id="rpaStatus" class="rpa-status" role="status" aria-live="polite">正在连接本机采集服务…</div>
-            <div id="rpaWorkspace"></div>
-            <div id="egoWorkspace" style="margin-top:16px"></div>
-            <div id="feishuWorkspace"></div>
+            <section aria-labelledby="feishuConnectionTitle">
+              <div class="rpa-provider-heading">
+                <h2 id="feishuConnectionTitle">飞书连接</h2>
+                <button class="btn small" type="button" id="feishuDashboard">一键建看板</button>
+              </div>
+              <div id="feishuWorkspace"></div>
+            </section>
           </div>
         </section>
 
         <section class="view" id="view-sources">
           <div class="page-head"><div><div class="eyebrow">DATA CONNECTORS</div><h1>数据源接入</h1><p class="page-desc">查看本机组件、账号采集和表格同步的实际状态。</p></div><button class="btn" id="checkSourceStatus">检查数据源状态</button></div>
-          <div class="notice"><div><strong>本机服务：</strong>状态和热点数据通过回环地址转发，服务仅监听本机。罗盘请到“经营与复盘 → 账号连接与采集”登录；其他经营报表和第三方数据源需各自授权或接口，未接入项会明确显示状态。</div></div>
+          <div class="notice"><div><strong>本机服务：</strong>状态和热点数据通过回环地址转发，服务仅监听本机。罗盘请到「账号连接与采集」登录；其他经营报表和第三方数据源需各自授权或接口，未接入项会明确显示状态。</div></div>
           <p class="settings-status" id="sourceCheckedAt" role="status">等待本机状态检查</p>
           <div class="data-source-grid" id="sourceCards"></div>
-          <div class="footer-note">bililive-go、DailyHotApi、FFmpeg 与 whisper.cpp 的连接状态可在本页或运行设置中查看；罗盘采集请在“经营与复盘 → 账号连接与采集”中登录并管理。KeyBERT 可在热词洞察安装并分析本机转写语料；外部行业报告和平台内容趋势尚未接入。</div>
+          <div class="footer-note">bililive-go、DailyHotApi、FFmpeg 与 whisper.cpp 的连接状态可在本页或运行设置中查看；罗盘采集请在「账号连接与采集」中登录并管理。KeyBERT 可在热词洞察安装并分析本机转写语料；外部行业报告和平台内容趋势尚未接入。</div>
         </section>
 
         <section class="view" id="view-settings">
@@ -638,7 +631,7 @@
             </section>
             <div class="button-row"><button class="btn primary" id="saveSettings">保存设置</button></div>
           </div>
-          <div class="footer-note">罗盘账号和采集频率在“经营与复盘 → 账号连接与采集”中管理。录制参数保存后，可通过上方“保存并应用设置”生效；录制器离线时，点击“启动并连接”即可使用已保存设置。处理队列会等待录屏结束后压缩，源文件清理设置保存后生效；压缩视频、转写文本和字幕会保留。</div>
+          <div class="footer-note">罗盘账号和采集频率在「账号连接与采集」中管理。录制参数保存后，可通过上方“保存并应用设置”生效；录制器离线时，点击“启动并连接”即可使用已保存设置。处理队列会等待录屏结束后压缩，源文件清理设置保存后生效；压缩视频、转写文本和字幕会保留。</div>
         </section>
       </div>
     </main>
@@ -655,9 +648,9 @@
       {id:"dailyhot", name:"DailyHotApi", short:"热", desc:"抖音当前热点榜", status:"检查中", cls:"", note:"公开热点榜", detail:"读取公开热点榜及热度值；不提供关键词搜索量、长尾词扩展或关联度。"},
       {id:"buzz", name:"whisper.cpp", short:"转", desc:"Apple Silicon 本地语音转写", status:"检查中", cls:"", note:"离线中文转写", detail:"本地运行多语言 Whisper 模型；录屏先压缩，再从压缩视频提取音轨转写为 TXT 和 SRT。"},
       {id:"keybert", name:"KeyBERT", short:"词", desc:"转写语料关键词提取", status:"检查中", cls:"", note:"本地文本分析", detail:"从本机 TXT / SRT 转写语料抽取关键词并保留出处；不会提供抖音实时热搜或真实搜索量。"},
-      {id:"playwright", name:"本机采集器", short:"RPA", desc:"罗盘后台自动同步", status:"检查中", cls:"", note:"数据保存在本机", detail:"在独立浏览器窗口登录罗盘后，自动采集直播场次和经营指标。在“经营与复盘 → 账号连接与采集”中管理连接与同步频率。"},
+      {id:"playwright", name:"本机采集器", short:"RPA", desc:"罗盘后台自动同步", status:"检查中", cls:"", note:"数据保存在本机", detail:"在独立浏览器窗口登录罗盘后，自动采集直播场次和经营指标。在「账号连接与采集」中管理连接与同步频率。"},
       {id:"compass", name:"电商罗盘", short:"罗", desc:"自己账号的直播经营数据", status:"检查中", cls:"", note:"第一方实绩", detail:"使用你在本机登录的罗盘会话，采集该账号可查看的直播指标、商品表现和场次状态。"},
-      {id:"feishu", name:"飞书多维表格", short:"表", desc:"罗盘场次自动同步", status:"检查中", cls:"", note:"官方开放接口", detail:"按账号和场次更新同一行；同步开关、目标表格、字段与失败原因在经营与复盘 → 账号连接与采集中管理。"},
+      {id:"feishu", name:"飞书多维表格", short:"表", desc:"罗盘场次自动同步", status:"检查中", cls:"", note:"官方开放接口", detail:"按账号和场次更新同一行；同步开关、目标表格、字段与失败原因在「账号连接与采集」中管理。"},
       {id:"qianchuan", name:"巨量千川", short:"川", desc:"场次累计消耗", status:"状态待确认", cls:"", note:"累计快照差值", detail:"差值按实际采样窗口归属，官方分时记录单独保留。"},
       {id:"industryContent", name:"行业内容数据", short:"行", desc:"行业内容与直播趋势", status:"未接入", cls:"estimate", note:"第三方估算", detail:"需要合法数据来源和授权；行业估算不能当作自家真实成交。"},
       {id:"industryProduct", name:"行业商品数据", short:"商", desc:"行业与商品趋势", status:"未接入", cls:"estimate", note:"第三方估算", detail:"需要合法数据来源和授权；本机尚未建立连接。"},
@@ -727,11 +720,9 @@
         <td><div class="account-cell"><div class="account-avatar" style="background:${esc(a.color || "#e7eeeb")}">${esc(a.initials || a.name.slice(0,1))}</div><div class="account-meta"><div class="account-name">${esc(a.name)}</div><div class="account-id">${esc(a.handle || a.id)}</div></div></div></td>
         <td><span class="tag ${a.type}">${a.type === "own" ? "自有" : "竞品"}</span></td>
         <td>${stateMarkup(a)}</td>
-        <td class="number">—<span class="data-origin">需经营数据授权</span></td>
-        <td class="number">—<span class="data-origin">需经营数据授权</span></td>
         <td>${a.state === "pending" ? "—" : a.recording ? `<span style="color:#b54c47">● 录制中</span>` : a.state === "live" ? `<span style="color:#899590">未录制</span>` : `<span style="color:#899590">—</span>`}</td>
         <td><button class="table-action" data-open="${esc(a.id)}">详情</button></td>
-      </tr>`).join("") : `<tr><td colspan="7"><div class="table-empty">没有符合条件的账号</div></td></tr>`;
+      </tr>`).join("") : `<tr><td colspan="5"><div class="table-empty">没有符合条件的账号</div></td></tr>`;
       document.getElementById("accountTotal").textContent = `显示 ${shown.length} / ${accounts.length} 个账号`;
       document.getElementById("statAccounts").innerHTML = `${accounts.length} <span class="stat-note">个账号</span>`;
       const liveCount = accounts.filter(a => a.state === "live").length;
@@ -1077,15 +1068,12 @@
       if (!a) { panel.innerHTML = `<div class="panel-head"><div class="panel-title">账号详情</div></div><div class="panel-body"><div class="table-empty">选择一个账号查看详情</div></div>`; return; }
       const isLive = a.state === "live";
       const isPaused = a.state === "paused";
-      panel.innerHTML = `<div class="panel-head"><div><div class="panel-title">账号详情</div><div class="panel-subtitle">场次状态与核心指标</div></div><button class="btn small" id="detailSource">数据口径</button></div>
+      panel.innerHTML = `<div class="panel-head"><div><div class="panel-title">账号详情</div><div class="panel-subtitle">开播与录制状态</div></div></div>
         <div class="panel-body"><div class="detail-title-row"><div class="detail-account"><div class="account-avatar" style="background:${esc(a.color || "#e7eeeb")}">${esc(a.initials || a.name.slice(0,1))}</div><div><div class="detail-name">${esc(a.name)}</div><div class="detail-id">${esc(a.handle || a.id)} · ${a.type === "own" ? "自有账号" : "竞品账号"}</div></div></div><span class="tag ${a.type}">${a.type === "own" ? "自有" : "竞品"}</span></div>
         <div class="detail-state-line"><strong>${isLive ? "● 正在直播" : isPaused ? "监测已暂停" : a.state === "pending" ? (a.profileUrl ? a.profileStatus === "live" ? "已发现直播间" : "主页检测中" : a.profileCandidate ? "可开启主页检测" : "等待接入") : a.state === "error" ? "采集异常" : "○ 当前未开播"}</strong><span>${isLive ? (Number.isFinite(a.minutes) ? "本机已监测 " + a.minutes + " 分钟" : "监测时长未知") : esc(a.state === "error" ? (a.lastError || "无法确认直播状态") : (a.room || "等待下一场"))}</span></div>
-        <div class="metric-grid"><div class="metric"><div class="metric-label">当前观看</div><div class="metric-value">—</div></div><div class="metric"><div class="metric-label">本场成交额</div><div class="metric-value">—</div></div><div class="metric"><div class="metric-label">数据来源</div><div class="metric-value" style="font-size:13px">${a.bgoId ? "bililive-go" : "未连接"}</div></div><div class="metric"><div class="metric-label">录制状态</div><div class="metric-value" style="font-size:14px;color:${a.recording ? "#b54c47" : "#6e7b76"}">${a.recording ? "录制中" : a.state === "error" ? "未确认" : isLive ? "等待录制状态" : "未录制"}</div></div></div>
-        <div class="chart-heading"><span>场次趋势</span><span class="chart-legend">经营数据源未连接</span></div>
-        <div class="chart-box"><div class="table-empty" style="padding:32px 0">bililive-go 提供开播与录制状态；观看、互动和成交数据需另接授权来源。</div></div>
+        <div class="metric-grid"><div class="metric"><div class="metric-label">数据来源</div><div class="metric-value">${a.bgoId ? "bililive-go" : "未连接"}</div></div><div class="metric"><div class="metric-label">录制状态</div><div class="metric-value">${a.recording ? "录制中" : a.state === "error" ? "未确认" : isLive ? "等待录制状态" : "未录制"}</div></div></div>
         <div class="source-note" style="text-align:left;margin-top:3px">${esc(a.origin || "本机采集状态")} · 最近检查 ${timeNow()}</div>
         <div class="detail-actions"><button class="btn small" id="toggleMonitor" ${!(a.roomUrl || a.profileUrl || a.profileCandidate) ? "disabled" : ""}>${a.monitoring ? "暂停监测" : "开启监测"}</button><button class="btn small" type="button" data-go-view="business">账号连接与采集</button><button class="btn small" id="removeAccount">移出列表</button></div></div>`;
-      document.getElementById("detailSource").addEventListener("click", () => toast("bililive-go 只返回状态，不提供观看人数、互动或成交额"));
       document.getElementById("toggleMonitor").addEventListener("click", async () => {
         if (!(a.roomUrl || a.profileUrl || a.profileCandidate)) { toast("请先添加抖音主页链接"); return; }
         try {
@@ -1102,11 +1090,17 @@
       });
     }
     const validViews = new Set(["monitor", "business", "keywords", "sources", "settings"]);
+    const retiredConnectionRoutes = new Set([
+      "sessions", "view-sessions", "openReview", "businessDataTab", "businessReviewTab", "businessDataPane",
+      "live-data", "sync-records", "session-export", "rpaWorkspaceView", "rpaLegacyHost",
+      "rpaRoom", "rpaRoomsPrev", "rpaRoomsNext", "rpaRoomsPage", "rpaDetail", "rpaEvents", "rpaExport",
+    ]);
     const storeRoute = "store-connection";
     function switchView(route) {
       // Older bookmarks can name the retired page or one of its tabs.
-      const showStores = route === storeRoute || /^operations(?:[/?#].*)?$|^ops-(?:overview|team|stores|brands|calendar)$/.test(route);
-      const name = showStores || route === "sessions" ? "business" : route;
+      const root = route.split(/[/?#]/, 1)[0];
+      const showStores = route === storeRoute || /^(?:view-)?operations$|^ops-(?:overview|team|stores|brands|calendar)$/.test(root);
+      const name = showStores || root === "business" || retiredConnectionRoutes.has(root) ? "business" : route;
       if (!validViews.has(name)) return;
       const fromMobileNavigation = document.body.classList.contains("nav-open");
       currentView = name;
@@ -1191,9 +1185,14 @@
     }
     document.addEventListener("click", event => {
       const button = event.target.closest("[data-view], [data-go-view], [data-business-view], #openReview");
-      if (!button) return;
-      const {goView, view, businessView} = button.dataset;
-      switchView(goView ?? view ?? businessView ?? (button.id === "openReview" ? "sessions" : undefined));
+      if (button) {
+        event.preventDefault();
+        const {goView, view, businessView} = button.dataset;
+        switchView(goView ?? view ?? businessView ?? button.id);
+      } else if (event.target.closest('[data-rpa-view], [data-rpa-action="export"], [data-rpa-action="rooms-export"]')) {
+        event.preventDefault();
+        switchView("business");
+      }
     });
     document.querySelectorAll("[data-recorder-action]").forEach(b => b.addEventListener("click", () => runRecorderAction(b.dataset.recorderAction)));
     function setNavigation(open) {

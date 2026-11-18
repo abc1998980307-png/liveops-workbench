@@ -6,7 +6,7 @@ import vm from 'node:vm';
 
 const script = fs.readFileSync(path.join(import.meta.dirname, '..', 'rpa-ui.js'), 'utf8');
 const start = script.indexOf('  function renderIdentity() {');
-const end = script.indexOf('  function renderLegacy() {', start);
+const end = script.indexOf('  function renderCollection() {', start);
 assert.ok(start >= 0 && end > start, 'identity renderer exists');
 const renderer = script.slice(start, end);
 const uncertainStart = script.indexOf('  const uncertain = a =>');

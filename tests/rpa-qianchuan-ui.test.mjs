@@ -6,7 +6,7 @@ import vm from 'node:vm';
 
 const script = fs.readFileSync(path.join(import.meta.dirname, '..', 'rpa-ui.js'), 'utf8');
 const start = script.indexOf('  function renderQianchuanAccount(card) {');
-const end = script.indexOf('  async function act(action, payload = {}) {', start);
+const end = script.indexOf('  async function act(', start);
 assert.ok(start >= 0 && end > start, 'Qianchuan account controls exist');
 const controls = script.slice(start, end);
 
