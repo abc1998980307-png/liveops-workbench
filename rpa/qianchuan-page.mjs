@@ -27,14 +27,33 @@ export function qianchuanPageSignal(expectedAccount) {
 export function qianchuanCumulativePageValue({ accountId, roomId }) {
   const current = new URL(location.href);
   const accountKeys = current.searchParams.getAll('aavid');
+  const cardReport = current.pathname === '/dataV3/roi2-live-analysis';
   if (current.origin !== 'https://qianchuan.jinritemai.com' ||
-      current.pathname !== '/dataV2/bidding/site-promotion' ||
+      (!cardReport && current.pathname !== '/dataV2/bidding/site-promotion') ||
       accountKeys.length !== 1 || accountKeys[0] !== accountId) return { state: 'account_mismatch' };
   const clean = value => String(value || '').replace(/\s+/g, ' ').trim();
   const visible = node => node.getClientRects().length > 0 &&
     getComputedStyle(node).visibility !== 'hidden';
   const pageText = document.body?.innerText || '';
   if (!/直播列表|直播场次/.test(pageText)) return { state: 'scope_unknown' };
+  if (cardReport) {
+    const lines = text => String(text || '').split('\n').map(line => line.trim()).filter(Boolean);
+    if (!lines(pageText).some(line =>
+      /^展示本账号直播全域投放和和乘方直播投放的直播间数据，统计周期内有在播会将整场数据计入。?$/.test(line)))
+      return { state: 'scope_unknown' };
+    const ids = card => [...String(card.innerText || '').matchAll(/直播间\s*ID\s*[:：]?\s*(\d{1,30})(?![\w-])/gi)]
+      .map(match => match[1]);
+    const cards = [...document.querySelectorAll('article')].filter(visible).filter(card => ids(card).includes(roomId));
+    if (cards.length !== 1 || ids(cards[0]).length !== 1) return { state: 'room_mismatch' };
+    const content = lines(cards[0].innerText);
+    const labels = content.filter(line => /^(直播中|已结束)$/.test(line));
+    const values = content.flatMap((line, index) => /^整体消耗\s*[（(]元[）)]$/.test(line) ? [content[index + 1]] : []);
+    if (labels.length !== 1 || values.length !== 1) return { state: 'scope_unknown' };
+    const amount = values[0]?.match(/^(?:[¥￥]\s*)?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?$/);
+    if (!amount) return { state: 'scope_unknown' };
+    return { state: 'ok', amount: amount[1].replaceAll(',', ''),
+      streamState: labels[0] === '直播中' ? 'live' : 'ended' };
+  }
   const tables = [...document.querySelectorAll('table,[role="table"],[role="grid"]')].filter(visible);
   const candidates = [];
   let matchedRoom = false;

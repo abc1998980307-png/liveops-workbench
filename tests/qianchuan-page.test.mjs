@@ -12,6 +12,9 @@ const roomId = '01';
 const room = { id: roomId };
 const report = 'https://qianchuan.jinritemai.com/dataV2/bidding/site-promotion';
 const exact = `${report}?aavid=${accountId}`;
+const v3Report = 'https://qianchuan.jinritemai.com/dataV3/roi2-live-analysis';
+const v3Exact = `${v3Report}?aavid=${accountId}`;
+const v3WholeRoomNote = '展示本账号直播全域投放和和乘方直播投放的直播间数据，统计周期内有在播会将整场数据计入';
 const element = (innerText, children = {}, attributes = {}) => ({
   innerText, getClientRects: () => [1], getAttribute: name => attributes[name] || null,
   querySelector: selector => children[selector]?.[0],
@@ -20,7 +23,8 @@ const element = (innerText, children = {}, attributes = {}) => ({
 
 function fixture({ initialUrl = exact, heading = '本场累计消耗（元）', amount = '0.00',
   rooms = [roomId], banner = '', text = '直播列表', state = '直播中', afterRead,
-  reportLink = null, afterNavigation = exact, responseStatus = 200 } = {}) {
+  reportLink = null, linkLabel = '直播数据', expectedNavigation = reportLink,
+  afterNavigation = exact, responseStatus = 200, articles = [] } = {}) {
   let url = initialUrl;
   let reads = 0;
   let navigations = 0;
@@ -30,23 +34,28 @@ function fixture({ initialUrl = exact, heading = '本场累计消耗（元）', 
     [id, amount, state].map(value => element(value)) }));
   const table = element('', { 'tr,[role="row"]': [headings, ...rows] });
   const document = {
-    body: { get innerText() { return url.includes('/home') ? '首页\n工作台' : text; } },
+    body: { get innerText() {
+      return url.includes('/home') ? '首页\n工作台' : [text, ...articles.map(article => article.innerText)].join('\n');
+    } },
     querySelectorAll(selector) {
       if (selector === 'table,[role="table"],[role="grid"]') return [table];
       if (selector.startsWith('header,')) return banner ? [element(banner)] : [];
-      if (selector === 'a[href]') return reportLink ? [{ ...element('直播数据'), href: reportLink }] : [];
+      if (selector === 'a[href]') return reportLink ? [{ ...element(linkLabel), href: reportLink }] : [];
+      if (selector === 'article') return articles;
       return [];
     },
   };
   const page = {
     isClosed: () => false, url: () => url,
     goto: async href => {
-      assert.equal(href, reportLink);
+      assert.equal(href, expectedNavigation);
       navigations++;
       url = afterNavigation;
       return { status: () => responseStatus };
     },
-    waitForFunction: async fn => assert.ok(vm.runInNewContext(`(${fn.toString()})()`, { document })),
+    waitForFunction: async (fn, arg) => assert.ok(vm.runInNewContext(`(${fn.toString()})(arg)`, {
+      document, arg, URL, location: new URL(url), getComputedStyle: () => ({ visibility: 'visible' }),
+    })),
     evaluate: async (fn, arg) => {
       const result = vm.runInNewContext(`(${fn.toString()})(arg)`, {
         document, arg, URL, location: new URL(url), getComputedStyle: () => ({ visibility: 'visible' }),
@@ -62,6 +71,57 @@ function fixture({ initialUrl = exact, heading = '本场累计消耗（元）', 
   engine.sessions.set('provider-qianchuan', { page, context: { pages: () => [page] } });
   return { engine, get reads() { return reads; }, get navigations() { return navigations; } };
 }
+
+function v3Fixture({ initialUrl = v3Exact, note = v3WholeRoomNote, roomIds = [roomId],
+  state = '直播中', metric = '整体消耗(元)\n1,020.30', ...options } = {}) {
+  const articles = roomIds.map(id => element([state, `直播间ID ${id}`, metric].filter(Boolean).join('\n')));
+  return fixture({ initialUrl, text: ['直播分析', '直播列表', note].filter(Boolean).join('\n'), articles,
+    rooms: [], linkLabel: '直播分析', afterNavigation: v3Exact, ...options });
+}
+
+test('V3 official room cards read only the exact room under the whole-room note', async () => {
+  for (const [state, streamState] of [['直播中', 'live'], ['已结束', 'ended']]) {
+    const v3 = v3Fixture({ state, roomIds: ['011', roomId] });
+    const { scope, sampledAt, ...sample } = await v3.engine.qianchuanCumulativeSpend(accountId, room);
+    assert.deepEqual(sample, { roomId, amount: '1020.30', unit: '元', streamState, accountVerified: true });
+    assert.equal(scope, 'qianchuan-visible-room-total-v3-cards');
+    assert.ok(Number.isFinite(Date.parse(sampledAt)));
+    assert.equal(v3.reads, 1);
+  }
+});
+
+test('V3 official room cards reject duplicate rooms, missing scope, ambiguous units, and missing status', async () => {
+  for (const [details, kind] of [
+    [{ roomIds: ['011'] }, 'room_mismatch'],
+    [{ roomIds: [roomId, roomId] }, 'room_mismatch'],
+    [{ note: '' }, 'scope_unknown'],
+    [{ note: '统计周期内的直播间数据' }, 'scope_unknown'],
+    [{ metric: '整体消耗\n1,020.30' }, 'scope_unknown'],
+    [{ metric: '整体消耗(元)\n1,020.30\n整体消耗(元)\n0.00' }, 'scope_unknown'],
+    [{ state: '' }, 'scope_unknown'],
+  ]) {
+    const v3 = v3Fixture(details);
+    await assert.rejects(v3.engine.qianchuanCumulativeSpend(accountId, room), { kind });
+  }
+});
+
+test('V3 report navigation verifies the landed account before reading any card', async () => {
+  const initialUrl = `https://qianchuan.jinritemai.com/home?aavid=${accountId}`;
+  const good = v3Fixture({ initialUrl, reportLink: v3Exact });
+  assert.equal((await good.engine.qianchuanCumulativeSpend(accountId, room)).accountVerified, true);
+  assert.equal(good.navigations, 1);
+  assert.equal(good.reads, 1);
+  const wrong = v3Fixture({ initialUrl, reportLink: v3Exact, afterNavigation: `${v3Report}?aavid=99` });
+  await assert.rejects(wrong.engine.qianchuanCumulativeSpend(accountId, room), { kind: 'account_mismatch' });
+  assert.equal(wrong.navigations, 1);
+  assert.equal(wrong.reads, 0);
+  const fallback = v3Fixture({ initialUrl, expectedNavigation: v3Exact });
+  assert.equal((await fallback.engine.qianchuanCumulativeSpend(accountId, room)).scope,
+    'qianchuan-visible-room-total-v3-cards');
+  assert.equal(fallback.navigations, 1);
+  const changed = v3Fixture({ afterRead: exact });
+  await assert.rejects(changed.engine.qianchuanCumulativeSpend(accountId, room), { kind: 'account_mismatch' });
+});
 
 test('verified current official page reads an explicit whole-room cumulative value in yuan, including zero', async () => {
   const { engine } = fixture();

@@ -25,7 +25,7 @@ export function qianchuanLoginState(pages) {
   if (pages.some(page => page.origin === 'https://qianchuan.jinritemai.com' &&
       page.pathname === '/home' && page.hasWorkspaceText && page.hasHomeContent)) return 'logged_in';
   if (pages.some(page => page.origin === 'https://qianchuan.jinritemai.com' &&
-      page.pathname === '/dataV2/bidding/site-promotion' && page.hasWorkspaceText &&
+      QIANCHUAN_REPORTS.includes(page.pathname) && page.hasWorkspaceText &&
       page.hasHomeContent && !page.hasLoginInput)) return 'logged_in';
   // An open official workspace can still be loading while an older login tab remains.
   if (pages.some(page => QIANCHUAN_ORIGINS.includes(page.origin) && page.pathname !== '/login'))
@@ -38,8 +38,9 @@ export function qianchuanLoginState(pages) {
 
 const QIANCHUAN_ORIGINS = ['https://qianchuan.jinritemai.com', 'https://business.oceanengine.com'];
 const QIANCHUAN_PROVIDER = 'provider-qianchuan';
-const QIANCHUAN_WORKSPACE = ['/home', '/dataV2/bidding/site-promotion'];
-const QIANCHUAN_REPORT = QIANCHUAN_WORKSPACE[1];
+const QIANCHUAN_CARD_REPORT = '/dataV3/roi2-live-analysis';
+const QIANCHUAN_REPORTS = ['/dataV2/bidding/site-promotion', QIANCHUAN_CARD_REPORT];
+const QIANCHUAN_WORKSPACE = ['/home', ...QIANCHUAN_REPORTS];
 const ACCOUNT_SELECTION_INPUT = 'input[placeholder="请输入账户名称/ID"]';
 const qianchuanBlocked = Object.freeze({
   challenge: '千川要求扫码、验证码或安全验证，已停止采样。',
@@ -113,8 +114,7 @@ export class BrowserEngine {
     });
     const workspacePage = pages.find(page => {
       const current = new URL(page.url());
-      return QIANCHUAN_ORIGINS.includes(current.origin) &&
-        ['/home', '/dataV2/bidding/site-promotion'].includes(current.pathname);
+      return current.origin === QIANCHUAN_ORIGINS[0] && QIANCHUAN_WORKSPACE.includes(current.pathname);
     });
     const loginPage = pages.find(page => {
       const current = new URL(page.url());
@@ -209,7 +209,7 @@ export class BrowserEngine {
       if (state === 'account_mismatch' && exactQianchuanWorkspace(url, accountId))
         throw new CollectError('千川页面显示的账户 ID 与已保存账户不一致，已停止采样。', 'account_mismatch');
       if (state === 'workspace' && exactQianchuanWorkspace(url, accountId)) {
-        if (!preferReport || url.pathname === QIANCHUAN_REPORT) {
+        if (!preferReport || QIANCHUAN_REPORTS.includes(url.pathname)) {
           session.page = page;
           return page;
         }
@@ -307,25 +307,27 @@ export class BrowserEngine {
     if (typeof room?.id !== 'string' || !/^\d{1,30}$/.test(room.id))
       throw new CollectError('无法核验千川直播场次，已停止采样。', 'room_mismatch');
     return this.withQianchuanAccount(accountId, async page => {
-      if (new URL(page.url()).pathname !== QIANCHUAN_REPORT) {
-        const href = await page.evaluate(({ path, expected }) => {
-          const links = new Set([...document.querySelectorAll('a[href]')]
+      if (!QIANCHUAN_REPORTS.includes(new URL(page.url()).pathname)) {
+        const { links, invalid } = await page.evaluate(({ paths, expected }) => {
+          const candidates = [...document.querySelectorAll('a[href]')]
             .filter(node => node.getClientRects().length > 0 &&
               getComputedStyle(node).visibility !== 'hidden' &&
-              /^(?:直播数据|直播列表|全域投放数据)$/.test(node.innerText?.trim()))
-            .flatMap(node => {
-              const url = new URL(node.href);
-              const ids = url.searchParams.getAll('aavid');
-              return url.origin === location.origin && url.pathname === path &&
-                (ids.length === 0 || (ids.length === 1 && ids[0] === expected)) ? [url.href] : [];
-            }));
-          return links.size === 1 ? [...links][0] : null;
-        }, { path: QIANCHUAN_REPORT, expected: accountId });
-        if (!href) throw new CollectError('千川当前户工作台没有可唯一核验的直播数据入口。', 'scope_unknown');
-        const reportUrl = new URL(href);
-        if (reportUrl.origin !== QIANCHUAN_ORIGINS[0] || reportUrl.pathname !== QIANCHUAN_REPORT)
+              /^(?:直播数据|直播列表|直播分析|全域投放数据)$/.test(node.innerText?.trim()))
+            .map(node => new URL(node.href)).filter(url => paths.includes(url.pathname));
+          const valid = candidates.filter(url => {
+            const ids = url.searchParams.getAll('aavid');
+            return url.origin === location.origin &&
+              (ids.length === 0 || (ids.length === 1 && ids[0] === expected));
+          });
+          return { links: [...new Set(valid.map(url => url.href))], invalid: candidates.length !== valid.length };
+        }, { paths: QIANCHUAN_REPORTS, expected: accountId });
+        if (invalid || links.length > 1)
+          throw new CollectError('千川当前户工作台没有可唯一核验的直播数据入口。', 'scope_unknown');
+        const reportUrl = new URL(links[0] || QIANCHUAN_CARD_REPORT, QIANCHUAN_ORIGINS[0]);
+        if (!links.length) reportUrl.searchParams.set('aavid', accountId);
+        if (reportUrl.origin !== QIANCHUAN_ORIGINS[0] || !QIANCHUAN_REPORTS.includes(reportUrl.pathname))
           throw new CollectError('千川直播数据入口不是已知的官方页面。', 'scope_unknown');
-        const response = await page.goto(href, { waitUntil: 'domcontentloaded', timeout: 12000 });
+        const response = await page.goto(reportUrl.href, { waitUntil: 'domcontentloaded', timeout: 12000 });
         const status = response?.status();
         if (status === 401) assertQianchuanNotBlocked('needs_login');
         if (status === 403) assertQianchuanNotBlocked('forbidden');
@@ -333,6 +335,8 @@ export class BrowserEngine {
         await page.waitForFunction(() => {
           const text = document.body?.innerText || '';
           if (/安全验证|验证码|请重新登录|无权访问|暂无数据/.test(text)) return true;
+          if ([...document.querySelectorAll('article')].some(card =>
+            card.getClientRects().length > 0 && /直播间\s*ID/.test(card.innerText || ''))) return true;
           return [...document.querySelectorAll('table,[role="table"],[role="grid"]')].some(table =>
             [...table.querySelectorAll('tr,[role="row"]')].some(row =>
               row.getClientRects().length > 0 && row.querySelectorAll('td,[role="cell"],[role="gridcell"]').length > 0));
@@ -340,21 +344,25 @@ export class BrowserEngine {
       }
       const signal = await readQianchuanSignal(page, accountId);
       assertQianchuanNotBlocked(signal);
-      if (signal !== 'workspace' || !exactQianchuanWorkspace(new URL(page.url()), accountId))
+      const report = new URL(page.url());
+      if (signal !== 'workspace' || !exactQianchuanWorkspace(report, accountId) ||
+          !QIANCHUAN_REPORTS.includes(report.pathname))
         throw new CollectError('千川采样页与已保存账户 ID 不完全一致，已停止采样。', 'account_mismatch');
       const result = await page.evaluate(qianchuanCumulativePageValue, { accountId, roomId: room.id });
       const sampledAt = new Date().toISOString();
       const after = await readQianchuanSignal(page, accountId);
       assertQianchuanNotBlocked(after);
       if (after !== 'workspace' || !exactQianchuanWorkspace(new URL(page.url()), accountId) ||
-          new URL(page.url()).pathname !== QIANCHUAN_REPORT || result?.state === 'account_mismatch')
+          new URL(page.url()).pathname !== report.pathname || result?.state === 'account_mismatch')
         throw new CollectError('千川采样页的账户已变化，已丢弃本次读取。', 'account_mismatch');
       if (result?.state === 'room_mismatch')
         throw new CollectError('千川页面未提供与目标同一场次的唯一可见记录。', 'room_mismatch');
       if (result?.state !== 'ok')
         throw new CollectError('千川官方页未提供可核验的同场累计消耗与金额单位。', 'scope_unknown');
       return { roomId: room.id, amount: result.amount, unit: '元', sampledAt,
-        scope: 'qianchuan-visible-room-total-v1', streamState: result.streamState, accountVerified: true };
+        scope: report.pathname === QIANCHUAN_CARD_REPORT ?
+          'qianchuan-visible-room-total-v3-cards' : 'qianchuan-visible-room-total-v1',
+        streamState: result.streamState, accountVerified: true };
     }, { preferReport: true });
   }
   async launch(id, { existingOnly = false } = {}) {
