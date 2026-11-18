@@ -121,7 +121,8 @@ class OperationsWorkspaceHttpTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        patcher = mock.patch.object(server, "OPERATIONS_WORKSPACE", OperationsWorkspace(self.temp.name))
+        self.workspace = OperationsWorkspace(self.temp.name)
+        patcher = mock.patch.object(server, "OPERATIONS_WORKSPACE", self.workspace)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -164,6 +165,42 @@ class OperationsWorkspaceHttpTests(unittest.TestCase):
         status, body = self.request("GET", "/operations-ui.js")
         self.assertEqual(status, 200)
         self.assertIn(b"LiveOperations", body)
+
+    def test_store_page_and_edit_keep_existing_workspace_records(self):
+        store = self.workspace.save("stores", {"name": "合成旧店铺", "platform": "wechat", "active": True})
+        self.workspace.save("stores", {"name": "合成其他店铺", "platform": "kuaishou"})
+        self.workspace.save("products", {"name": "合成商品", "storeId": store["id"]})
+        self.workspace.save("brands", {"name": "合成品牌", "storeId": store["id"]})
+        self.workspace.save("accountMappings", {"name": "合成账号", "sourceAlias": "合成来源", "storeId": store["id"]})
+        before = self.workspace.snapshot()
+        path = "/api/operations-workspace"
+
+        status, page = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(b'id="store-connection"', page)
+        self.assertNotIn(b'id="view-operations"', page)
+        status, body = self.request("GET", path)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), before)
+        self.assertEqual(self.workspace.snapshot(), before)
+
+        origin = f"http://127.0.0.1:{self.port}"
+        status, body = self.request("POST", path + "/stores", {
+            "id": store["id"], "name": "合成改名店铺", "platform": "wechat",
+            "shopId": "fixture-alias", "active": False,
+        }, origin)
+        self.assertEqual(status, 200)
+        edited = json.loads(body)["record"]
+        self.assertEqual(edited["id"], store["id"])
+        self.assertEqual(edited["createdAt"], store["createdAt"])
+        self.assertFalse(edited["active"])
+
+        status, body = self.request("GET", path)
+        self.assertEqual(status, 200)
+        after = json.loads(body)
+        before["stores"][0] = edited
+        self.assertEqual(after, before)
+        self.assertEqual(OperationsWorkspace(self.temp.name).snapshot(), before)
 
     def test_foreign_origin_cannot_read_or_write_local_records(self):
         status, _ = self.request("GET", "/api/operations-workspace", origin="https://attacker.example")

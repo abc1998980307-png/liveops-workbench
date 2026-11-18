@@ -875,5 +875,5 @@
   setRangePreset('30');
   refreshCredentials();
   setInterval(() => { if (currentView === 'business' && !document.hidden) refresh(); }, 5000);
-  if (location.hash === '#business') switchView('business');
+  if (currentView === 'business') refresh();
 })();
