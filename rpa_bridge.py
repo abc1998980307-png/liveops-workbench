@@ -147,7 +147,8 @@ class CollectorBridge:
             if self.log:
                 self.log.close()
             self.log = (DATA / "collector.log").open("a", encoding="utf-8")
-            env = dict(os.environ, LIVEOPS_PLAYWRIGHT_MODULE=module, LIVEOPS_RPA_DATA=str(DATA))
+            env = dict(os.environ, LIVEOPS_PLAYWRIGHT_MODULE=module, LIVEOPS_RPA_DATA=str(DATA),
+                       LIVEOPS_DATA_ROOT=str(DATA_ROOT))
             self.process = subprocess.Popen(
                 [node, str(ROOT / "rpa/collector.mjs")], cwd=ROOT, env=env,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,

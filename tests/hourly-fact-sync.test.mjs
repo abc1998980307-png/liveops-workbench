@@ -5,9 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../rpa/store.mjs';
 import { compassHourlyRows, qianchuanHourlyRows } from '../rpa/hourly.mjs';
-import { FACT_FIELDS, FACT_NUMBER_FIELDS, FACT_DATE_FIELDS, encodeFactFields,
+import { FACT_FIELDS, TYPED_FACT_FIELDS, TYPED_FACT_TABLE_NAME, FACT_NUMBER_FIELDS, FACT_DATE_FIELDS,
+  DELTA_VALUE_FIELD, DELTA_START_FIELD, DELTA_END_FIELD, encodeFactFields, factDashboardSpec,
   factSchemaTypes, saveFactLocation } from '../rpa/hourly-fact.mjs';
 import { HourlyFactSync, prepareFactRows } from '../rpa/hourly-fact-sync.mjs';
+import { CUMULATIVE_SOURCE } from '../rpa/cumulative-spend.mjs';
 
 const target = '雪梨老师阅读100篇';
 const since = '2026-11-17T00:00:00.000Z';
@@ -25,6 +27,7 @@ function fixture() {
   store.db.prepare('INSERT INTO feishu_config VALUES (1,?)').run(JSON.stringify({ appId: 'cli_synthetic',
     appSecret: 'synthetic-secret', appToken: 'appSynthetic', tableId: 'tblOld' }));
   saveFactLocation(path.join(root, 'hourly-fact-table.json'), 'appSynthetic', 'tblFact');
+  saveFactLocation(path.join(root, 'hourly-fact-table-v2.json'), 'appSynthetic', 'tblTyped', { typed: true });
   const close = () => { store.close(); fs.rmSync(root, { recursive: true, force: true }); };
   return { root, store, close };
 }
@@ -36,20 +39,34 @@ function official(value, time = sampledAt) {
   }] } } }, account, room, time);
 }
 
+function delta(store, { local = account, advertiserId = '9000001', start = '2026-11-17T02:01:00.123Z',
+  end = '2026-11-17T03:02:00.456Z', endValue = '13.20' } = {}) {
+  const sample = (sampledAt, amount) => ({ accountVerified: true, roomId: room.id, sampledAt, amount,
+    unit: '元', scope: 'synthetic-cumulative', streamState: 'live' });
+  assert.equal(store.saveCumulativeSpend(local.id, room.id, advertiserId, sample(start, '13.20')).status, 'baseline');
+  const result = store.saveCumulativeSpend(local.id, room.id, advertiserId, sample(end, endValue));
+  assert.equal(result.status, 'derived');
+  return result.fact;
+}
+
+const typedSchema = (overrides = {}) => TYPED_FACT_FIELDS.map(field_name => ({ field_name, type:
+  overrides[field_name] ?? (FACT_NUMBER_FIELDS.includes(field_name) ? 2 : FACT_DATE_FIELDS.includes(field_name) ? 5 : 1) }));
+
 function syntheticApi({ deny = false, lose = false, loseUpdate = false, duplicate = false, wrongTable = false,
-  fieldTypes = {} } = {}) {
+  fieldTypes = {}, typed = false } = {}) {
   const records = new Map(); const calls = [];
   let lost = lose, updateLost = loseUpdate;
   const fetcher = async (url, request) => {
     const parsed = new URL(url), route = parsed.pathname;
     const body = request.body ? JSON.parse(request.body) : null;
-    calls.push({ route, method: request.method });
+    calls.push({ route, method: request.method, token: parsed.searchParams.get('client_token') });
     if (route.endsWith('/oauth/v3/token'))
       return { ok: true, status: 200, json: async () => ({ code: 0, access_token: 'synthetic-token', expires_in: 7200 }) };
     if (route.endsWith('/tables')) return reply({ items: [{ name: '旧宽表', table_id: 'tblOld' },
-      { name: wrongTable ? '其他合成表' : '小时事实表', table_id: 'tblFact' }], has_more: false });
-    if (route.endsWith('/fields')) return reply({ items: FACT_FIELDS.map(field_name => ({ field_name,
-      type: fieldTypes[field_name] || 1 })), has_more: false });
+      { name: wrongTable && !typed ? '其他合成表' : '小时事实表', table_id: 'tblFact' },
+      { name: wrongTable && typed ? '其他合成表' : TYPED_FACT_TABLE_NAME, table_id: 'tblTyped' }], has_more: false });
+    if (route.endsWith('/fields')) return reply({ items: route.includes('/tblTyped/') ? typedSchema(fieldTypes) :
+      FACT_FIELDS.map(field_name => ({ field_name, type: fieldTypes[field_name] || 1 })), has_more: false });
     if (route.endsWith('/records/search')) {
       const key = body.filter.conditions[0].value[0];
       const found = [...records.values()].filter(item => item.fields['同步键'] === key);
@@ -97,6 +114,104 @@ test('source mapping preserves zero, missing, snapshots and official hourly evid
     f.store.save({ ...account, observedUidMatchesStored: false });
     assert.throws(() => prepareFactRows(f.store, since), /账号映射未经核验/);
   } finally { f.close(); }
+});
+
+test('typed delivery reads persisted verified windows, keeps official hours separate, and supports explicit accounts', async () => {
+  const f = fixture();
+  try {
+    f.store.saveHourly(official(1));
+    const first = delta(f.store);
+    const other = { ...account, id: 'synthetic-other-delta', uid: '100000000000002', name: '其他合成账号' };
+    f.store.save(other); f.store.saveRoom(other.id, room);
+    const second = delta(f.store, { local: other, advertiserId: '9000002', endValue: '15.00' });
+    assert.equal(prepareFactRows(f.store, since).length, 1);
+    const prepared = prepareFactRows(f.store, since, { includeDelta: true });
+    assert.equal(prepared.length, 3);
+    const derived = prepared.filter(row => row.fields.来源 === CUMULATIVE_SOURCE);
+    assert.equal(derived.length, 2);
+    assert.notEqual(derived[0].key, derived[1].key);
+    assert.equal(derived.every(row => row.fields['窗口类型'] === '非整点采样窗口'), true);
+    assert.equal(derived.every(row => !Object.hasOwn(row.fields, '小时开始（北京时间）') &&
+      !Object.hasOwn(row.fields, '官方小时消耗（元）')), true);
+    assert.equal(prepareFactRows(f.store, first.windowStart, { includeDelta: true }).length, 3);
+    assert.equal(prepareFactRows(f.store, '2026-11-17T02:02:00.000Z', { includeDelta: true }).length, 1);
+    const api = syntheticApi({ typed: true });
+    const sync = new HourlyFactSync(f.root, f.store, { fetcher: api.fetcher, typed: true });
+    try {
+      assert.deepEqual(await sync.sync({ since }), { delivered: 3, pending: 0, deferred: 0 });
+      const rows = [...api.records.values()].map(record => record.fields);
+      const written = rows.filter(row => row.来源 === CUMULATIVE_SOURCE);
+      assert.deepEqual(written.map(row => row[DELTA_VALUE_FIELD]).sort(), [first.value, second.value]);
+      for (const row of written) {
+        assert.equal(row[DELTA_START_FIELD], Date.parse(first.windowStart));
+        assert.equal(row[DELTA_END_FIELD], Date.parse(first.windowEnd));
+        assert.equal(row.采样时间, Date.parse(first.sampledAt));
+        assert.equal(row.推导方式, CUMULATIVE_SOURCE);
+        assert.notEqual(row.版本, 'post-live');
+      }
+      assert.equal(rows.find(row => row.来源 === '巨量千川')['官方小时消耗（元）'], 1);
+      assert.equal((await sync.sync({ since })).delivered, 0);
+      assert.equal(api.calls.some(call => call.route.includes('/tblFact/')), false);
+    } finally { sync.close(); }
+  } finally { f.close(); }
+});
+
+test('typed delta attempts reconcile lost creates and refuse alternate values under the same key', async () => {
+  const f = fixture(); let now = Date.parse(sampledAt);
+  try {
+    const fact = delta(f.store);
+    const api = syntheticApi({ typed: true, lose: true });
+    let sync = new HourlyFactSync(f.root, f.store, { fetcher: api.fetcher, typed: true, now: () => now });
+    try {
+      await assert.rejects(sync.sync({ since }), /请求失败/);
+      assert.equal(sync.db.prepare('SELECT failures FROM attempt').get().failures, 1);
+      assert.equal(api.records.size, 1);
+      assert.equal((await sync.sync({ since })).deferred, 1);
+    } finally { sync.close(); }
+    now += 31000;
+    sync = new HourlyFactSync(f.root, f.store, { fetcher: api.fetcher, typed: true, now: () => now });
+    try {
+      const callsBefore = api.calls.filter(call => call.route.includes('/records')).length;
+      assert.deepEqual(await sync.sync({ since: '2026-11-17T02:02:00.000Z' }), { delivered: 0, pending: 1, deferred: 0 });
+      assert.equal(api.calls.filter(call => call.route.includes('/records')).length, callsBefore);
+      assert.deepEqual(await sync.sync({ since }), { delivered: 1, pending: 0, deferred: 0 });
+      assert.equal(api.calls.filter(call => call.method === 'POST' && call.route.endsWith('/records')).length, 1);
+      f.store.cumulativeSpendFacts = () => [{ ...fact, value: fact.value + 1 }];
+      await assert.rejects(sync.sync({ since }), /同同步键改写/);
+      assert.equal(api.calls.some(call => call.method === 'PUT'), false);
+    } finally { sync.close(); }
+  } finally { f.close(); }
+});
+
+test('typed delivery requires native date and number fields and a distinct locator before writing', async () => {
+  const f = fixture();
+  try {
+    delta(f.store);
+    const api = syntheticApi({ typed: true, fieldTypes: { [DELTA_START_FIELD]: 1 } });
+    const sync = new HourlyFactSync(f.root, f.store, { fetcher: api.fetcher, typed: true });
+    try {
+      await assert.rejects(sync.sync({ since }), /字段.*不适配/);
+      assert.ok(!api.calls.some(call => call.route.includes('/records')));
+      const locator = path.join(f.root, 'hourly-fact-table-v2.json');
+      fs.unlinkSync(locator);
+      saveFactLocation(locator, 'appSynthetic', 'tblFact', { typed: true });
+      const requestCount = api.calls.length;
+      await assert.rejects(sync.sync({ since }), /定位.*不一致/);
+      assert.equal(api.calls.length, requestCount);
+    } finally { sync.close(); }
+  } finally { f.close(); }
+});
+
+test('the local dashboard contract selects typed attributable window facts only', () => {
+  const plan = factDashboardSpec(typedSchema());
+  assert.equal(plan.tableName, TYPED_FACT_TABLE_NAME);
+  assert.equal(plan.value, DELTA_VALUE_FIELD);
+  assert.equal(plan.windowStart, DELTA_START_FIELD);
+  assert.equal(plan.windowEnd, DELTA_END_FIELD);
+  assert.equal(plan.aggregation, 'none');
+  assert.deepEqual(plan.filter.conditions.find(filter => filter.field_name === '来源').value, [CUMULATIVE_SOURCE]);
+  assert.ok(plan.dimensions.includes('累计口径稳定键'));
+  assert.throws(() => factDashboardSpec(typedSchema({ [DELTA_VALUE_FIELD]: 1 })), /不适配/);
 });
 
 test('unrelated saved accounts do not block the unique verified target', () => {

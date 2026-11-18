@@ -297,6 +297,27 @@
     if (!$('rpaLegacyHost')) host.innerHTML = '<div id="rpaLegacyHost"></div>';
     renderLegacy();
   }
+  function qianchuanSampleMessage(status, reason) {
+    const failures = {
+      account_unconfigured:'已保存的千川户配置无法读取或没有明确的连接映射。',
+      account_mismatch:'千川页面与已保存目标户不匹配，已停止采集。',
+      forbidden:'已保存的千川户不可见或无权查看该场次。',
+      needs_login:'千川登录会话已失效或尚未打开。',
+      challenge:'千川需要扫码、验证码或平台验证，已停止采集。',
+      room_mismatch:'千川页面未核验为目标场次，已停止采集。',
+      scope_unknown:'千川页面未提供可核验的同场累计消耗口径。',
+    };
+    const outcomes = {
+      derived:'已按实际采样窗口计算差值。', baseline:'已保存基线，尚无差值。',
+      recovery:'采样已恢复，本次重新建立基线。', not_due:'尚未到下一次采样时间。',
+      too_soon:'本次与基线间隔过短，未计算差值。', gap:'采样间隔过长，已重新建立基线。',
+      day_boundary:'采样跨北京时间日期，已重新建立基线。', rollback:'累计值回退，已重新建立基线。',
+      scope_changed:'累计口径已改变，已重新建立基线。', version_changed:'直播状态已改变，未计算差值。',
+      post_live:'本次为播后读数，未计算差值。', unknown_version:'直播状态未核验，未计算差值。',
+    };
+    if (status === 'read_failed') return Object.hasOwn(failures, reason) ? failures[reason] : '千川累计快照读取失败。';
+    return Object.hasOwn(outcomes, status) ? outcomes[status] : '';
+  }
   function renderCoverage() {
     const hasTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
     const write = (source, status, time, reason) => {
@@ -339,18 +360,31 @@
     write('Compass', compassStatus, a?.lastSync, compassReason);
 
     const hourly = coverageUnavailable ? null : state?.qianchuanHourlyCoverage;
+    const cumulative = a ? state?.qianchuanCumulativeCoverage?.[a.id] : null;
     const last = hourly?.lastCollectedAt;
     const failed = hasTime(hourly?.lastFailedAt) && (!hasTime(last) || Date.parse(hourly.lastFailedAt) > Date.parse(last));
-    const qStatus = hasTime(last) ? '曾采集 · 当前可采集未确认' : '未接通 · 可采集未确认';
+    const sampleFailed = cumulative?.latestStatus === 'read_failed';
+    const sampledAt = cumulative?.lastSuccessfulSampleAt || (sampleFailed ? cumulative?.lastCollectedAt : cumulative?.lastSampledAt);
+    const sampled = hasTime(sampledAt);
+    const delta = hasTime(cumulative?.lastCollectedAt);
+    let qStatus = hasTime(last) ? '曾采集 · 当前可采集未确认' : '未接通 · 可采集未确认';
     let qReason;
     if (!hourly) qReason = coverageUnavailable ? '读取本机千川分时采集状态失败。' : '本机未提供官方分时采集状态。';
     else if (failed) qReason = '最近记录未取得千川官方分时数据：接口失败或未返回有效小时记录。';
     else if (hasTime(last)) qReason = '本机有官方分时记录；无法据此确认当前户或全部时段已覆盖。';
     else qReason = '尚未取得千川官方分时记录。';
+    if (cumulative) {
+      if (sampleFailed) qStatus = sampled ? '累计快照 · 最近采样失败' : '累计快照 · 采样失败';
+      else if (delta) qStatus = '已有累计快照差值';
+      else if (sampled) qStatus = '累计快照已采集 · 尚无差值';
+      const summary = qianchuanSampleMessage(cumulative.latestStatus, cumulative.latestReason) ||
+        (delta ? '已有累计快照差值。' : sampled ? '尚未形成差值。' : '尚无成功的累计快照采样。');
+      qReason = `${summary} ${qReason}`;
+    }
     if (qianchuanCheckUnavailable) qReason += '官网会话状态读取失败。';
     else if (qianchuanState === 'logged_in') qReason += '官网登录仅确认会话。';
     else if (qianchuanState === 'needs_login') qReason += '官网未登录或会话已失效。';
-    write('Qianchuan', qStatus, last, qReason);
+    write('Qianchuan', qStatus, sampled ? sampledAt : last, qReason);
   }
   function render() {
     ensureWorkspaceShell();
@@ -482,12 +516,13 @@
     const hourly = Array.isArray(data.hourly) ? data.hourly : [];
     const official = hourly.filter(item => item.grain === '官方小时');
     const boundaries = hourly.filter(item => item.grain === '边界快照');
+    const differences = hourly.filter(item => item.source === '累计快照差值' && item.derivation === '累计快照差值');
     const sourceStatus = rows => rows.length ? `${rows.filter(item => item.status === '已读取').length}/${rows.length} 条已读取` : '尚无记录';
     const failed = endpoints.filter(item => !item.ok).length;
     const stale = latest && Date.now() - Date.parse(latest.time) > (account()?.interval || 3600) * 3000;
     const canReadHistory = data.room?.source === 'compass_history' || data.room?.state === 'ended' || !!report;
     const busy = account()?.historyBusy || actionBusy || !!retryAfter(account());
-    $('rpaDetail').innerHTML = `<div class="rpa-collection-detail"><p>实时采集：${latest ? `${endpoints.length ? `${endpoints.length - failed}/${endpoints.length} 个接口成功` : '接口状态未返回'} · 采样 ${esc(date(latest.time))}${stale ? ' · 快照已过期' : ''}` : '尚无实时采样'}${failed ? ` · ${failed} 个接口失败` : ''}</p><p>历史报表读取：${report ? `${reportEndpoints.length ? `${reportEndpoints.filter(item => item.ok).length}/${reportEndpoints.length} 个接口成功` : '接口状态未返回'} · ${esc(date(report.retrievedAt))}` : '尚未读取'}</p><p>准确性校验：${failed || reportEndpoints.some(item => !item.ok) ? '部分来源失败，待核对' : '来源与同场指标仍待真实对账'}；缺失不作零值。</p><p>官方小时：${sourceStatus(official)} · 边界快照：${sourceStatus(boundaries)}。两者口径不同，不作直接相减。</p><div class="button-row">${canReadHistory ? `<button class="btn small" data-rpa-action="history-report" type="button" ${busy ? 'disabled' : ''}>${report ? '重新读取历史报表' : '读取历史报表'}</button>` : ''}<button type="button" class="btn small" data-rpa-hourly-refresh title="读取当前千川户的官方分时报表">刷新千川分时</button></div></div>`;
+    $('rpaDetail').innerHTML = `<div class="rpa-collection-detail"><p>实时采集：${latest ? `${endpoints.length ? `${endpoints.length - failed}/${endpoints.length} 个接口成功` : '接口状态未返回'} · 采样 ${esc(date(latest.time))}${stale ? ' · 快照已过期' : ''}` : '尚无实时采样'}${failed ? ` · ${failed} 个接口失败` : ''}</p><p>历史报表读取：${report ? `${reportEndpoints.length ? `${reportEndpoints.filter(item => item.ok).length}/${reportEndpoints.length} 个接口成功` : '接口状态未返回'} · ${esc(date(report.retrievedAt))}` : '尚未读取'}</p><p>准确性校验：${failed || reportEndpoints.some(item => !item.ok) ? '部分来源失败，待核对' : '来源与同场指标仍待真实对账'}；缺失不作零值。</p><p>官方小时：${sourceStatus(official)} · 边界快照：${sourceStatus(boundaries)} · 累计快照差值：${sourceStatus(differences)}。</p><div class="button-row">${canReadHistory ? `<button class="btn small" data-rpa-action="history-report" type="button" ${busy ? 'disabled' : ''}>${report ? '重新读取历史报表' : '读取历史报表'}</button>` : ''}${data.room?.state === 'live' ? '<button type="button" class="btn small" data-rpa-hourly-refresh>采集千川累计快照</button>' : ''}</div></div>`;
   }
   async function loadDetail() {
     if (!room || !$('rpaDetail')) return;
@@ -843,7 +878,8 @@
     if (hourlyRefresh && selected && room) {
       hourlyRefresh.disabled = true;
       apiRequest('/api/rpa/hourly/refresh', { method: 'POST', body: JSON.stringify({ account: selected, room }) })
-        .then(() => loadDetail()).catch(error => toast(error.message))
+        .then(result => toast(qianchuanSampleMessage(result.status) || '千川累计快照采样结束。'))
+        .catch(error => toast(error.message)).then(() => refresh())
         .finally(() => { hourlyRefresh.disabled = false; });
       return;
     }

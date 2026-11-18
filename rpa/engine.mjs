@@ -3,8 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { HOME, ORIGIN, CollectError, taskUrl, validateResponse } from './model.mjs';
 import { profilePayloadFromPage, extractProfileCandidates } from './douyin-profile.mjs';
-import { qianchuanSpendRequest, qianchuanSpendSample } from './spend-source.mjs';
-import { qianchuanHourlyRequest } from './hourly.mjs';
+import { qianchuanCumulativePageValue, qianchuanPageSignal } from './qianchuan-page.mjs';
 import { browserExecutable } from './platform.mjs';
 
 export const LOGIN_PROVIDERS = Object.freeze({
@@ -38,6 +37,33 @@ export function qianchuanLoginState(pages) {
 }
 
 const QIANCHUAN_ORIGINS = ['https://qianchuan.jinritemai.com', 'https://business.oceanengine.com'];
+const QIANCHUAN_PROVIDER = 'provider-qianchuan';
+const QIANCHUAN_WORKSPACE = ['/home', '/dataV2/bidding/site-promotion'];
+const QIANCHUAN_REPORT = QIANCHUAN_WORKSPACE[1];
+const ACCOUNT_SELECTION_INPUT = 'input[placeholder="请输入账户名称/ID"]';
+const qianchuanBlocked = Object.freeze({
+  challenge: '千川要求扫码、验证码或安全验证，已停止采样。',
+  needs_login: '千川会话需要登录或已失效，已停止采样。',
+  forbidden: '当前千川会话未获已保存账户或报表的访问权限，已停止采样。',
+});
+function assertQianchuanNotBlocked(state) {
+  if (Object.hasOwn(qianchuanBlocked, state)) throw new CollectError(qianchuanBlocked[state], state);
+}
+function exactQianchuanWorkspace(url, accountId) {
+  const ids = url.searchParams.getAll('aavid');
+  return url.origin === QIANCHUAN_ORIGINS[0] && QIANCHUAN_WORKSPACE.includes(url.pathname) &&
+    ids.length === 1 && ids[0] === accountId;
+}
+async function readQianchuanSignal(page, accountId) {
+  if (!page || page.isClosed()) return 'unknown';
+  const url = new URL(page.url());
+  if (!QIANCHUAN_ORIGINS.includes(url.origin)) return 'unknown';
+  if (/\/(?:captcha|challenge|verify|security-check)(?:\/|$)/i.test(url.pathname)) return 'challenge';
+  const state = await page.evaluate(qianchuanPageSignal, accountId).catch(() => null);
+  if (state === 'workspace' && url.pathname === '/login') return 'needs_login';
+  if (state !== 'selection' && /\/(?:signin|passport\/login)(?:\/|$)/i.test(url.pathname)) return 'needs_login';
+  return state || 'unknown';
+}
 const isQianchuanLoginPage = page => {
   const url = new URL(page.url());
   return QIANCHUAN_ORIGINS.includes(url.origin) && url.pathname === '/login';
@@ -54,13 +80,13 @@ async function isAccountSelectionPage(page) {
 }
 
 export class BrowserEngine {
-  constructor(root, onClosed) { this.root = root; this.onClosed = onClosed; this.sessions = new Map(); this.launches = new Map(); this.profileSession = null; this.profileLaunch = null; this.profileQueue = Promise.resolve(); this.lastQianchuanSuccessAt = null; this.stopping = false; }
-  async session(id) {
+  constructor(root, onClosed) { this.root = root; this.onClosed = onClosed; this.sessions = new Map(); this.launches = new Map(); this.profileSession = null; this.profileLaunch = null; this.profileQueue = Promise.resolve(); this.qianchuanQueue = Promise.resolve(); this.lastQianchuanSuccessAt = null; this.stopping = false; }
+  async session(id, { existingOnly = false } = {}) {
     let session = this.sessions.get(id);
     if (!session) {
       let pending = this.launches.get(id);
       if (!pending) {
-        pending = this.launch(id).finally(() => this.launches.delete(id));
+        pending = this.launch(id, { existingOnly }).finally(() => this.launches.delete(id));
         this.launches.set(id, pending);
       }
       session = await pending;
@@ -150,40 +176,88 @@ export class BrowserEngine {
     return this.qianchuanStatus();
   }
   async enterQianchuanAccount(accountId) {
+    return this.withQianchuanAccount(accountId, page => {
+      const current = new URL(page.url());
+      return { entered: true, origin: current.origin, pathname: current.pathname };
+    });
+  }
+  withQianchuanAccount(accountId, run, { preferReport = false } = {}) {
+    const task = this.qianchuanQueue.then(async () => {
+      if (this.stopping) throw new CollectError('千川采集会话正在关闭。', 'read_failed');
+      try { return await run(await this.confirmOrEnterQianchuanAccount(accountId, { preferReport })); }
+      catch (error) {
+        if (error instanceof CollectError) throw error;
+        // Playwright errors can include the page URL and locator operation arguments.
+        throw new CollectError('千川官方页面操作失败，已停止采样。', 'read_failed');
+      }
+    });
+    this.qianchuanQueue = task.catch(() => {});
+    return task;
+  }
+  async confirmOrEnterQianchuanAccount(accountId, { preferReport = false } = {}) {
     if (typeof accountId !== 'string' || !/^\d{1,64}$/.test(accountId))
-      throw new CollectError('请先在“当前使用的户”填写并保存户 ID。');
-    const session = await this.session('provider-qianchuan');
-    const state = await this.checkQianchuanLogin();
-    if (state.state === 'needs_login')
-      throw new CollectError('千川会话需要登录，请先在官网完成登录。', 'needs_login');
-    if (state.state !== 'logged_in')
-      throw new CollectError('暂无法确认千川已登录，请检查官方千川窗口。');
-    const pages = session.context.pages().filter(page => !page.isClosed());
-    const selectionPages = await Promise.all(pages.map(async page =>
-      await isAccountSelectionPage(page) ? page : null));
-    let page = selectionPages.find(Boolean);
+      throw new CollectError('未找到可用的已保存千川账户 ID。', 'account_unconfigured');
+    const session = await this.session(QIANCHUAN_PROVIDER, { existingOnly: true });
+    const open = session.context.pages().filter(page => !page.isClosed());
+    const pages = [session.page, ...open.filter(page => page !== session.page)];
+    const pageStates = [];
+    let verified = null;
+    for (const page of pages) {
+      const state = await readQianchuanSignal(page, accountId);
+      if (page === session.page) assertQianchuanNotBlocked(state);
+      const url = new URL(page.url());
+      if (state === 'account_mismatch' && exactQianchuanWorkspace(url, accountId))
+        throw new CollectError('千川页面显示的账户 ID 与已保存账户不一致，已停止采样。', 'account_mismatch');
+      if (state === 'workspace' && exactQianchuanWorkspace(url, accountId)) {
+        if (!preferReport || url.pathname === QIANCHUAN_REPORT) {
+          session.page = page;
+          return page;
+        }
+        verified ??= page;
+      }
+      pageStates.push({ page, url, state });
+    }
+    if (verified) {
+      session.page = verified;
+      return verified;
+    }
+    let page = pageStates.find(entry => entry.state === 'selection' && isQianchuanLoginPage(entry.page))?.page;
     if (!page) {
-      page = pages.find(candidate => QIANCHUAN_ORIGINS.includes(new URL(candidate.url()).origin)) || session.page;
+      const workspace = pageStates.find(entry => ['workspace', 'account_mismatch'].includes(entry.state) &&
+        ((entry.url.origin === QIANCHUAN_ORIGINS[0] && QIANCHUAN_WORKSPACE.includes(entry.url.pathname)) ||
+        (entry.url.origin === QIANCHUAN_ORIGINS[1] &&
+          entry.url.pathname === '/ebp/account-manage/ecp/bidding/universe/account')));
+      page = workspace?.page;
+      if (!page && session.page.url() === 'about:blank' &&
+          !pageStates.some(entry => QIANCHUAN_ORIGINS.includes(entry.url.origin))) page = session.page;
+      if (!page) {
+        for (const { state } of pageStates) assertQianchuanNotBlocked(state);
+        throw new CollectError('无法确认已有千川登录态或当前户，已停止采样。', 'account_mismatch');
+      }
       await page.goto(new URL('/login', providerLoginUrl('qianchuan')).href,
-        { waitUntil: 'domcontentloaded', timeout: 30000 });
-      await page.locator('input[placeholder="请输入账户名称/ID"]').waitFor({ state: 'visible', timeout: 12000 })
-        .catch(() => {});
-      if (!await isAccountSelectionPage(page))
-        throw new CollectError('已登录，但未能到达千川官方“选择账户”页，请检查千川窗口。');
+        { waitUntil: 'domcontentloaded', timeout: 12000 });
+      await page.locator(ACCOUNT_SELECTION_INPUT).waitFor({ state: 'visible', timeout: 6500 }).catch(() => {});
     }
     session.page = page;
-    return this.enterQianchuanAccountPage(page, accountId, session.context);
+    const selected = await this.enterQianchuanAccountPage(page, accountId, session.context);
+    session.page = selected;
+    return selected;
   }
   async enterQianchuanAccountPage(page, accountId, context) {
-    if (!await isAccountSelectionPage(page))
-      throw new CollectError('当前窗口不是千川官方“选择账户”页。');
+    const state = await readQianchuanSignal(page, accountId);
+    assertQianchuanNotBlocked(state);
+    if (state !== 'selection' || !isQianchuanLoginPage(page)) {
+      if (isQianchuanLoginPage(page)) throw new CollectError(qianchuanBlocked.needs_login, 'needs_login');
+      throw new CollectError('当前窗口不是可核验的千川官方“选择账户”页。', 'account_mismatch');
+    }
     try {
-      await page.locator('input[placeholder="请输入账户名称/ID"]').fill(accountId);
+      await page.locator(ACCOUNT_SELECTION_INPUT).fill(accountId, { timeout: 6000 });
       await page.waitForFunction(id =>
         [...document.querySelectorAll('body *')].some(el =>
           el.getClientRects().length > 0 &&
           [...String(el.innerText || '').matchAll(/(?:^|\n)\s*ID\s*[:：]\s*(\d{1,64})(?=\s*(?:\n|$))/g)]
-            .some(match => match[1] === id)), accountId, { timeout: 8000 }).catch(() => {});
+            .some(match => match[1] === id)), accountId, { timeout: 6000 }).catch(() => {});
+      assertQianchuanNotBlocked(await readQianchuanSignal(page, accountId));
       const target = await page.evaluate(id => {
         const visible = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
         const ids = text => [...String(text || '').matchAll(/(?:^|\n)\s*ID\s*[:：]\s*(\d{1,64})(?=\s*(?:\n|$))/g)]
@@ -196,106 +270,106 @@ export class BrowserEngine {
         if (matches.length === 1) matches[0].setAttribute('data-liveops-qianchuan-target', 'true');
         return matches.length;
       }, accountId);
-      if (target === 0) throw new CollectError('选户列表中未找到已保存的当前户 ID。');
-      if (target !== 1) throw new CollectError('选户列表中该户 ID 出现多次，已停止进入。');
+      if (target === 0) throw new CollectError('选户列表未找到已保存的当前户 ID，或当前会话无权访问。', 'forbidden');
+      if (target !== 1) throw new CollectError('选户列表中该户 ID 出现多次，已停止进入。', 'account_mismatch');
       const priorPages = new Set(context.pages());
-      await page.locator('[data-liveops-qianchuan-target="true"]').click();
+      const popup = page.waitForEvent?.('popup', { timeout: 9000 }).catch(() => null);
+      await page.locator('[data-liveops-qianchuan-target="true"]').click({ timeout: 6000 });
       await page.waitForURL(url => QIANCHUAN_ORIGINS.includes(url.origin) && url.pathname !== '/login',
-        { timeout: 30000 }).catch(() => {});
-      await page.waitForFunction(() => {
-        const text = document.body?.innerText || '';
-        return !text.split('\n').some(line => line.trim() === '选择账户') &&
-          /首页|工作台|推广|投放|计划/.test(text);
-      }, undefined, { timeout: 15000 }).catch(() => {});
-      const candidates = [page, ...context.pages().filter(candidate => !priorPages.has(candidate))];
+        { timeout: 7000 }).catch(() => {});
+      const candidates = new Set([page, ...context.pages().filter(candidate => !priorPages.has(candidate))]);
+      if (candidates.size === 1 && !exactQianchuanWorkspace(new URL(page.url()), accountId) && popup) {
+        const opened = await popup;
+        if (opened) candidates.add(opened);
+      }
+      let verified = null;
+      let wrongAccount = false;
       for (const candidate of candidates) {
         if (candidate.isClosed()) continue;
+        await candidate.waitForFunction(() => /首页|工作台|全域投放数据|直播数据|安全验证|无权访问|请重新登录/
+          .test(document.body?.innerText || ''), undefined, { timeout: 3500 }).catch(() => {});
+        const signal = await readQianchuanSignal(candidate, accountId);
+        assertQianchuanNotBlocked(signal);
         const url = new URL(candidate.url());
-        if (!QIANCHUAN_ORIGINS.includes(url.origin) || url.pathname === '/login') continue;
-        const workspace = await candidate.evaluate(() => {
-          const text = document.body?.innerText || '';
-          return !text.split('\n').some(line => line.trim() === '选择账户') &&
-            /首页|工作台|推广|投放|计划/.test(text);
-        }).catch(() => false);
-        if (workspace) return { entered: true, origin: url.origin,
-          pathname: url.pathname.replace(/\d+/g, '[已隐藏]') };
+        if (signal === 'account_mismatch' || (QIANCHUAN_WORKSPACE.includes(url.pathname) &&
+            url.searchParams.has('aavid') && !exactQianchuanWorkspace(url, accountId))) wrongAccount = true;
+        if (signal === 'workspace' && exactQianchuanWorkspace(url, accountId)) verified = candidate;
       }
-      throw new CollectError('已点击匹配的户，但未确认进入工作台；请检查千川窗口。');
+      if (wrongAccount) throw new CollectError('千川当前页与已保存账户 ID 不完全一致，已停止采样。', 'account_mismatch');
+      if (verified) return verified;
+      throw new CollectError('千川未确认进入工作台或无法核验当前户 ID，已停止采样。', 'account_mismatch');
     } catch (error) {
       if (error instanceof CollectError) throw error;
-      throw new CollectError('千川选户操作失败，请检查官方页面后重试。');
+      throw new CollectError('千川选户操作失败，请检查官方页面后重试。', 'read_failed');
     }
   }
-  async qianchuanSpend(accountId, room) {
-    const session = this.sessions.get('provider-qianchuan');
-    if (!session || session.page.isClosed())
-      throw new CollectError('千川会话未打开或已关闭，无法确认当前户。');
-    const pages = session.context.pages().filter(page => !page.isClosed());
-    const current = new URL(session.page.url());
-    if (current.origin !== 'https://qianchuan.jinritemai.com' ||
-        current.pathname === '/login' || current.searchParams.get('aavid') !== accountId ||
-        pages.some(page => {
-          const url = new URL(page.url());
-          return url.origin === current.origin &&
-            (url.pathname === '/login' || (url.searchParams.has('aavid') && url.searchParams.get('aavid') !== accountId));
-        })) throw new CollectError('千川当前页不在已保存的当前户，已停止本轮消耗赋值。');
-    const loggedIn = await session.page.evaluate(() => {
-      const text = document.body?.innerText || '';
-      const loginInput = [...document.querySelectorAll('input')].some(el =>
-        el.getClientRects().length > 0 && (el.type === 'password' || /验证码|手机号/.test(el.placeholder || '')));
-      return !loginInput && /首页|全域投放数据|整体消耗/.test(text);
-    }).catch(() => false);
-    if (!loggedIn) throw new CollectError('千川登录态或当前户页面无法确认，已停止本轮消耗赋值。', 'needs_login');
-    const request = qianchuanSpendRequest(accountId, room.id, room.startedAt);
-    const response = await session.page.evaluate(async ({ url, body }) => {
-      try {
-        const res = await fetch(url, { method: 'POST', credentials: 'include',
-          headers: { 'content-type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify(body), signal: AbortSignal.timeout(12000) });
-        const text = await res.text();
-        if (text.length > 1024 * 1024) return { status: 413 };
-        let json; try { json = JSON.parse(text); } catch { json = null; }
-        return { status: res.status, body: json };
-      } catch { return { status: 0 }; }
-    }, request);
-    if ([401, 403].includes(response.status))
-      throw new CollectError('千川登录失效或当前户无权查看同场报表。', 'needs_login');
-    if (response.status !== 200 || !response.body)
-      throw new CollectError('千川同场报表请求失败或没有返回可核验数据。');
-    try { return qianchuanSpendSample(response.body, room.id, new Date().toISOString()); }
-    catch (error) { throw new CollectError(String(error.message).slice(0, 120)); }
+  async qianchuanCumulativeSpend(accountId, room) {
+    if (typeof room?.id !== 'string' || !/^\d{1,30}$/.test(room.id))
+      throw new CollectError('无法核验千川直播场次，已停止采样。', 'room_mismatch');
+    return this.withQianchuanAccount(accountId, async page => {
+      if (new URL(page.url()).pathname !== QIANCHUAN_REPORT) {
+        const href = await page.evaluate(({ path, expected }) => {
+          const links = new Set([...document.querySelectorAll('a[href]')]
+            .filter(node => node.getClientRects().length > 0 &&
+              getComputedStyle(node).visibility !== 'hidden' &&
+              /^(?:直播数据|直播列表|全域投放数据)$/.test(node.innerText?.trim()))
+            .flatMap(node => {
+              const url = new URL(node.href);
+              const ids = url.searchParams.getAll('aavid');
+              return url.origin === location.origin && url.pathname === path &&
+                (ids.length === 0 || (ids.length === 1 && ids[0] === expected)) ? [url.href] : [];
+            }));
+          return links.size === 1 ? [...links][0] : null;
+        }, { path: QIANCHUAN_REPORT, expected: accountId });
+        if (!href) throw new CollectError('千川当前户工作台没有可唯一核验的直播数据入口。', 'scope_unknown');
+        const reportUrl = new URL(href);
+        if (reportUrl.origin !== QIANCHUAN_ORIGINS[0] || reportUrl.pathname !== QIANCHUAN_REPORT)
+          throw new CollectError('千川直播数据入口不是已知的官方页面。', 'scope_unknown');
+        const response = await page.goto(href, { waitUntil: 'domcontentloaded', timeout: 12000 });
+        const status = response?.status();
+        if (status === 401) assertQianchuanNotBlocked('needs_login');
+        if (status === 403) assertQianchuanNotBlocked('forbidden');
+        if (status === 429) assertQianchuanNotBlocked('challenge');
+        await page.waitForFunction(() => {
+          const text = document.body?.innerText || '';
+          if (/安全验证|验证码|请重新登录|无权访问|暂无数据/.test(text)) return true;
+          return [...document.querySelectorAll('table,[role="table"],[role="grid"]')].some(table =>
+            [...table.querySelectorAll('tr,[role="row"]')].some(row =>
+              row.getClientRects().length > 0 && row.querySelectorAll('td,[role="cell"],[role="gridcell"]').length > 0));
+        }, undefined, { timeout: 6000 }).catch(() => {});
+      }
+      const signal = await readQianchuanSignal(page, accountId);
+      assertQianchuanNotBlocked(signal);
+      if (signal !== 'workspace' || !exactQianchuanWorkspace(new URL(page.url()), accountId))
+        throw new CollectError('千川采样页与已保存账户 ID 不完全一致，已停止采样。', 'account_mismatch');
+      const result = await page.evaluate(qianchuanCumulativePageValue, { accountId, roomId: room.id });
+      const sampledAt = new Date().toISOString();
+      const after = await readQianchuanSignal(page, accountId);
+      assertQianchuanNotBlocked(after);
+      if (after !== 'workspace' || !exactQianchuanWorkspace(new URL(page.url()), accountId) ||
+          new URL(page.url()).pathname !== QIANCHUAN_REPORT || result?.state === 'account_mismatch')
+        throw new CollectError('千川采样页的账户已变化，已丢弃本次读取。', 'account_mismatch');
+      if (result?.state === 'room_mismatch')
+        throw new CollectError('千川页面未提供与目标同一场次的唯一可见记录。', 'room_mismatch');
+      if (result?.state !== 'ok')
+        throw new CollectError('千川官方页未提供可核验的同场累计消耗与金额单位。', 'scope_unknown');
+      return { roomId: room.id, amount: result.amount, unit: '元', sampledAt,
+        scope: 'qianchuan-visible-room-total-v1', streamState: result.streamState, accountVerified: true };
+    }, { preferReport: true });
   }
-  async qianchuanHourly(accountId, room) {
-    const session = this.sessions.get('provider-qianchuan');
-    if (!session || session.page.isClosed()) throw new CollectError('千川会话未打开，小时桶未读取。');
-    const current = new URL(session.page.url());
-    if (current.origin !== 'https://qianchuan.jinritemai.com' || current.pathname !== '/home' ||
-        current.searchParams.get('aavid') !== accountId)
-      throw new CollectError('千川不在已保存当前户的 /home，小时桶未读取。');
-    const request = qianchuanHourlyRequest(accountId, room);
-    const response = await session.page.evaluate(async ({ url, body }) => {
-      try {
-        const res = await fetch(url, { method: 'POST', credentials: 'include',
-          headers: { 'content-type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify(body), signal: AbortSignal.timeout(12000) });
-        const text = await res.text();
-        if (text.length > 2 * 1024 * 1024) return { status: 413 };
-        return { status: res.status, body: JSON.parse(text) };
-      } catch { return { status: 0 }; }
-    }, request);
-    if ([401, 403].includes(response.status)) throw new CollectError('千川登录失效或当前户无权查看分时报表。', 'needs_login');
-    if (response.status !== 200 || !response.body) throw new CollectError('千川分时报表请求失败。');
-    return response.body;
-  }
-  async launch(id) {
+  async launch(id, { existingOnly = false } = {}) {
+    const profile = path.join(this.root, 'profiles', id);
+    // The profile was created by the existing user login flow. Never create one for a sample.
+    if (existingOnly && (!fs.existsSync(path.join(profile, 'Local State')) ||
+        !fs.existsSync(path.join(profile, 'Default', 'Preferences'))))
+      throw new CollectError('未找到既有的千川浏览器会话，已停止采样。', 'needs_login');
     const modulePath = process.env.LIVEOPS_PLAYWRIGHT_MODULE;
     if (!modulePath || !fs.existsSync(modulePath)) throw new CollectError('浏览器采集组件未安装，请运行本地启动脚本。');
     const { chromium } = await import(pathToFileURL(modulePath).href);
     const executablePath = browserExecutable();
     if (!executablePath || !fs.existsSync(executablePath))
       throw new CollectError('未找到 Chrome 或 Edge，请安装浏览器或设置 LIVEOPS_CHROME。');
-    const profile = path.join(this.root, 'profiles', id);
-    fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
+    if (!existingOnly) fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
     const context = await chromium.launchPersistentContext(profile, {
       executablePath,
       headless: false, viewport: null, acceptDownloads: false,
@@ -411,6 +485,7 @@ export class BrowserEngine {
   }
   async close() {
     this.stopping = true;
+    await this.qianchuanQueue;
     await Promise.allSettled([...this.launches.values()]);
     await Promise.allSettled([...this.sessions.values()].map(s => s.context.close()));
     this.sessions.clear();

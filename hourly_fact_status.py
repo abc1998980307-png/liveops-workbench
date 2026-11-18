@@ -10,22 +10,28 @@ from pathlib import Path
 def hourly_fact_status(root, now_ms=None):
     root = Path(root)
     result = {"enabled": False, "verified": False, "configured": False,
-              "mode": "manual_only", "delivered": 0, "pending": 0, "deferred": 0,
+              "mode": "manual_only", "schemaVersion": None, "delivered": 0, "pending": 0, "deferred": 0,
               "lastSuccess": None, "nextRetry": None, "error": None}
-    location = root / "hourly-fact-table.json"
-    if not location.is_file():
-        return result
     try:
-        if location.is_symlink() or location.stat().st_size > 4096:
+        typed = root / "hourly-fact-table-v2.json"
+        if typed.exists() or typed.is_symlink():
+            location, name, version = typed, "小时事实表（数字日期）", 2
+        else:
+            location, name, version = root / "hourly-fact-table.json", "小时事实表", 1
+            if not location.exists() and not location.is_symlink():
+                return result
+        if location.is_symlink() or not location.is_file() or location.stat().st_size > 4096:
             raise ValueError("invalid location")
         data = json.loads(location.read_text(encoding="utf-8"))
-        if data.get("tableName") != "小时事实表" or data.get("schemaVersion") != 1:
+        if (not isinstance(data, dict) or data.get("tableName") != name or
+                type(data.get("schemaVersion")) is not int or data["schemaVersion"] != version):
             raise ValueError("invalid location")
         app_token, table_id = data["appToken"], data["tableId"]
         if not all(isinstance(value, str) and value.isascii() and value.replace("_", "").replace("-", "").isalnum()
                    for value in (app_token, table_id)):
             raise ValueError("invalid destination")
         result["configured"] = True
+        result["schemaVersion"] = version
         cache = root / "hourly-fact-delivery.sqlite"
         if not cache.is_file():
             return result

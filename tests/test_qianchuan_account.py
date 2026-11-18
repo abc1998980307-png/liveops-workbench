@@ -1,3 +1,4 @@
+import json
 import stat
 import tempfile
 import unittest
@@ -35,6 +36,19 @@ class QianchuanAccountStoreTests(unittest.TestCase):
             store.save({"name": "仅名称", "accountId": ""})
             with self.assertRaisesRegex(ValueError, "填写并保存户 ID"):
                 store.current_id()
+
+    def test_preserves_explicit_connection_mapping_when_current_selection_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = QianchuanAccountStore(directory)
+            mappings = {"connection-one": "10", "connection-two": "20"}
+            result = store.save({"name": "演示户", "accountId": "30", "accountMappings": mappings})
+            self.assertNotIn("accountMappings", result)
+            store.save({"name": "另一演示户", "accountId": "40"})
+            saved = json.loads(store.path.read_text())
+            self.assertEqual(saved["accountMappings"], mappings)
+            self.assertEqual(saved["accountId"], "40")
+            with self.assertRaisesRegex(ValueError, "映射格式无效"):
+                store.save({"name": "无效映射", "accountMappings": {"connection-one": 10}})
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { differenceBetween, readCumulativeSpendFacts, spendObservation } from './cumulative-spend.mjs';
 
 export const SAMPLE_INTERVAL_SECONDS = 3600;
 
@@ -21,6 +22,9 @@ export class Store {
       CREATE TABLE IF NOT EXISTS history_reports (account TEXT NOT NULL, room TEXT NOT NULL, json TEXT NOT NULL, raw TEXT NOT NULL, PRIMARY KEY(account,room), FOREIGN KEY(account,room) REFERENCES rooms(account,id));
       CREATE TABLE IF NOT EXISTS hourly_metrics (key TEXT PRIMARY KEY, account TEXT NOT NULL, room TEXT NOT NULL, hour_start TEXT NOT NULL, metric TEXT NOT NULL, source TEXT NOT NULL, version TEXT NOT NULL, sampled_at TEXT NOT NULL, json TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS hourly_room ON hourly_metrics(account,room,hour_start,source,metric);
+      CREATE TABLE IF NOT EXISTS cumulative_spend_samples (account TEXT NOT NULL, room TEXT NOT NULL, sampled_at TEXT NOT NULL, advances INTEGER NOT NULL, status TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(account,room,sampled_at), FOREIGN KEY(account,room) REFERENCES rooms(account,id));
+      CREATE INDEX IF NOT EXISTS cumulative_spend_baseline ON cumulative_spend_samples(account,room,advances,sampled_at);
+      CREATE TABLE IF NOT EXISTS cumulative_spend_facts (account TEXT NOT NULL, room TEXT NOT NULL, window_start TEXT NOT NULL, window_end TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(account,room,window_start,window_end), FOREIGN KEY(account,room) REFERENCES rooms(account,id));
       CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, account TEXT, time TEXT NOT NULL, message TEXT NOT NULL);`);
     this.db.prepare("UPDATE accounts SET json=json_set(json, '$.interval', ?) WHERE json_extract(json, '$.interval') IS NOT ?")
       .run(SAMPLE_INTERVAL_SECONDS, SAMPLE_INTERVAL_SECONDS);
@@ -184,13 +188,55 @@ export class Store {
       MAX(CASE WHEN json_extract(json,'$.status')='失败' THEN sampled_at END) AS lastFailedAt
       FROM hourly_metrics WHERE source='巨量千川' AND metric='stat_cost'`).get();
   }
+  latestCumulativeSpendSample(account, room) {
+    const saved = this.db.prepare(`SELECT sampled_at AS sampledAt, status, json FROM cumulative_spend_samples
+      WHERE account=? AND room=? AND status!='late' ORDER BY sampled_at DESC LIMIT 1`).get(account, room);
+    return saved ? { sampledAt: saved.sampledAt, status: saved.status, ...JSON.parse(saved.json) } : null;
+  }
+  saveCumulativeSpend(accountId, roomId, advertiserId, sample) {
+    const account = this.account(accountId), room = this.room(accountId, roomId);
+    const next = spendObservation(account, room, advertiserId, sample);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.db.prepare(`SELECT json FROM cumulative_spend_samples
+        WHERE account=? AND room=? AND sampled_at=?`).get(accountId, roomId, next.sampledAt);
+      if (existing) {
+        this.db.exec('COMMIT');
+        return { status: existing.json === JSON.stringify(next) ? 'duplicate' : 'conflict', fact: null };
+      }
+      const latest = this.latestCumulativeSpendSample(accountId, roomId);
+      const baseline = this.db.prepare(`SELECT json FROM cumulative_spend_samples
+        WHERE account=? AND room=? AND advances=1 ORDER BY sampled_at DESC LIMIT 1`).get(accountId, roomId);
+      const result = latest && next.sampledAt < latest.sampledAt ? { status: 'late', advance: false, fact: null } :
+        differenceBetween(baseline ? JSON.parse(baseline.json) : null, next, account.interval);
+      this.db.prepare('INSERT INTO cumulative_spend_samples VALUES (?,?,?,?,?,?)')
+        .run(accountId, roomId, next.sampledAt, Number(result.advance), result.status, JSON.stringify(next));
+      if (result.fact) this.db.prepare('INSERT INTO cumulative_spend_facts VALUES (?,?,?,?,?)')
+        .run(accountId, roomId, result.fact.windowStart, result.fact.windowEnd, JSON.stringify(result.fact));
+      this.db.exec('COMMIT');
+      return { status: result.status, fact: result.fact };
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  cumulativeSpendFacts(account, since = '', room = null) {
+    return readCumulativeSpendFacts(this.db, account, since, room);
+  }
+  qianchuanCumulativeCoverage(account) {
+    const latest = this.db.prepare(`SELECT sampled_at AS sampledAt, status, json FROM cumulative_spend_samples
+      WHERE account=? AND status!='late' ORDER BY sampled_at DESC,room LIMIT 1`).get(account);
+    return { lastSampledAt: latest?.sampledAt || null, latestStatus: latest?.status || null,
+      latestReason: latest ? JSON.parse(latest.json).error || null : null,
+      lastSuccessfulSampleAt: this.db.prepare(`SELECT MAX(sampled_at) AS time FROM cumulative_spend_samples
+        WHERE account=? AND status NOT IN ('read_failed','late')`).get(account)?.time || null,
+      lastCollectedAt: this.db.prepare('SELECT MAX(window_end) AS time FROM cumulative_spend_facts WHERE account=?')
+        .get(account)?.time || null };
+  }
   detail(account, room, raw = false) {
     this.account(account);
     const latest = this.db.prepare('SELECT time,json,raw FROM snapshots WHERE account=? AND room=? ORDER BY id DESC LIMIT 1').get(account, room);
     const history = this.db.prepare('SELECT time,json FROM snapshots WHERE account=? AND room=? ORDER BY id DESC LIMIT 120').all(account, room).reverse().map(r => ({ time: r.time, metrics: JSON.parse(r.json).metrics }));
     const report = this.historyReport(account, room);
     return { room: this.room(account, room), latest: latest ? { time: latest.time, ...JSON.parse(latest.json) } : null, history,
-      hourly: this.hourly(account, room),
+      hourly: [...this.hourly(account, room), ...this.cumulativeSpendFacts(account, '', room)],
       historyReport: report,
       ...(raw && report ? { historyRaw: this.historyReport(account, room, true).raw } : {}),
       ...(raw && latest ? { raw: JSON.parse(latest.raw) } : {}) };

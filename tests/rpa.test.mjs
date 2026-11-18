@@ -125,9 +125,11 @@ test('Qianchuan login check honors a verified account tab beside an older login 
   assert.equal(engine.sessions.get('provider-qianchuan').page, business);
   assert.equal(front, true);
 });
-function syntheticSelectionPage(ids, { enterWorkspace = true, initialUrl = 'https://qianchuan.jinritemai.com/login' } = {}) {
+function syntheticSelectionPage(ids, { enterWorkspace = true, landedAccount, landedText = '首页\n工作台',
+  initialUrl = 'https://qianchuan.jinritemai.com/login', initialText } = {}) {
   let current = initialUrl;
-  let bodyText = `选择账户\n退出登录\n${ids.map(id => `合成户\nID: ${id}`).join('\n')}`;
+  const selectionText = `选择账户\n退出登录\n${ids.map(id => `合成户\nID: ${id}`).join('\n')}`;
+  let bodyText = initialText ?? selectionText;
   let filled = '';
   let clicked = null;
   let navigations = 0;
@@ -160,7 +162,10 @@ function syntheticSelectionPage(ids, { enterWorkspace = true, initialUrl = 'http
         assert.equal(selector, '[data-liveops-qianchuan-target="true"]');
         const row = rows.find(item => item.attributes['data-liveops-qianchuan-target'] === 'true');
         clicked = row?.id || null;
-        if (enterWorkspace) { current = 'https://qianchuan.jinritemai.com/dashboard'; bodyText = '工作台'; }
+        if (enterWorkspace) {
+          current = `https://qianchuan.jinritemai.com/home?aavid=${landedAccount ?? clicked}`;
+          bodyText = landedText;
+        }
       },
       waitFor: async () => {},
     }),
@@ -169,6 +174,7 @@ function syntheticSelectionPage(ids, { enterWorkspace = true, initialUrl = 'http
       assert.equal(url, 'https://qianchuan.jinritemai.com/login');
       navigations++;
       current = 'https://qianchuan.jinritemai.com/login';
+      bodyText = selectionText;
     },
     bringToFront: async () => {},
   };
@@ -191,7 +197,7 @@ test('Qianchuan enters only the exact saved account and confirms the workspace',
   const engine = new BrowserEngine('/unused', () => {});
   engine.sessions.set('provider-qianchuan', { page:fixture.page, context:{ pages: () => [fixture.page] } });
   assert.deepEqual(await engine.enterQianchuanAccount(accountId), {
-    entered: true, origin: 'https://qianchuan.jinritemai.com', pathname: '/dashboard',
+    entered: true, origin: 'https://qianchuan.jinritemai.com', pathname: '/home',
   });
   assert.equal(fixture.filled, accountId);
   assert.equal(fixture.clicked, accountId);
@@ -201,10 +207,10 @@ test('Qianchuan navigates from a logged-in official page to account selection', 
   const accountId = '0'.repeat(16);
   const fixture = syntheticSelectionPage([accountId], {
     initialUrl:'https://business.oceanengine.com/ebp/account-manage/ecp/bidding/universe/account',
+    initialText:'首页',
   });
   const engine = new BrowserEngine('/unused', () => {});
   engine.sessions.set('provider-qianchuan', { page:fixture.page, context:{ pages: () => [fixture.page] } });
-  engine.checkQianchuanLogin = async () => ({ state:'logged_in' });
   assert.equal((await engine.enterQianchuanAccount(accountId)).entered, true);
   assert.equal(fixture.navigations, 1);
   assert.equal(fixture.clicked, accountId);
@@ -227,16 +233,36 @@ test('Qianchuan entry rejects missing ID, unmatched ID and an unconfirmed click'
   const fixture = syntheticSelectionPage([nearId]);
   const engine = new BrowserEngine('/unused', () => {});
   engine.sessions.set('provider-qianchuan', { page:fixture.page, context:{ pages: () => [fixture.page] } });
-  await assert.rejects(engine.enterQianchuanAccount(''), /填写并保存户 ID/);
+  await assert.rejects(engine.enterQianchuanAccount(''), error => error.kind === 'account_unconfigured');
   assert.equal(fixture.filled, '');
-  await assert.rejects(engine.enterQianchuanAccount(accountId), /未找到已保存的当前户 ID/);
+  await assert.rejects(engine.enterQianchuanAccount(accountId), error => error.kind === 'forbidden');
   assert.equal(fixture.clicked, null);
   const unconfirmed = syntheticSelectionPage([accountId], { enterWorkspace:false });
   engine.sessions.set('provider-qianchuan', { page:unconfirmed.page, context:{ pages: () => [unconfirmed.page] } });
   await assert.rejects(engine.enterQianchuanAccount(accountId), /未确认进入工作台/);
   assert.equal(unconfirmed.clicked, accountId);
-  engine.checkQianchuanLogin = async () => ({ state:'needs_login' });
-  await assert.rejects(engine.enterQianchuanAccount(accountId), /需要登录/);
+  const expired = syntheticSelectionPage([], { initialText:'请重新登录' });
+  engine.sessions.set('provider-qianchuan', { page:expired.page, context:{ pages: () => [expired.page] } });
+  await assert.rejects(engine.enterQianchuanAccount(accountId), error => error.kind === 'needs_login');
+  assert.equal(expired.clicked, null);
+});
+test('Qianchuan stops after wrong account redirect, ambiguous account query, or platform gate', async () => {
+  const accountId = '0'.repeat(16);
+  const otherId = '0'.repeat(15) + '1';
+  const engine = new BrowserEngine('/unused', () => {});
+  for (const [details, kind] of [
+    [{ landedAccount:otherId }, 'account_mismatch'],
+    [{ landedAccount:`${accountId}&aavid=${accountId}` }, 'account_mismatch'],
+    [{ landedText:'安全验证，拖动滑块' }, 'challenge'],
+    [{ landedText:'当前账户无权访问' }, 'forbidden'],
+    [{ landedText:'请重新登录' }, 'needs_login'],
+  ]) {
+    const fixture = syntheticSelectionPage([accountId], details);
+    engine.sessions.set('provider-qianchuan', { page:fixture.page, context:{ pages: () => [fixture.page] } });
+    await assert.rejects(engine.enterQianchuanAccount(accountId), error =>
+      error.kind === kind && !error.message.includes(accountId) && !error.message.includes(otherId));
+    assert.equal(fixture.clicked, accountId);
+  }
 });
 function setup(handler = task => structuredClone(responses[task])) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'liveops-rpa-test-'));

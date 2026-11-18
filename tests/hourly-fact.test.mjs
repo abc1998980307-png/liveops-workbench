@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FeishuClient } from '../rpa/feishu.mjs';
-import { FACT_FIELDS, FACT_TABLE_NAME, accountStableKey, ensureFactTable, factFields,
-  saveFactLocation } from '../rpa/hourly-fact.mjs';
+import { FACT_FIELDS, FACT_TABLE_NAME, TYPED_FACT_TABLE_NAME, accountStableKey, ensureFactTable,
+  factDashboardSpec, factFields, saveFactLocation } from '../rpa/hourly-fact.mjs';
 
 const config = { appId: 'cli_synthetic', appSecret: 'synthetic-secret', appToken: 'appSynthetic' };
 const reply = data => ({ ok: true, status: 200, json: async () => ({ code: 0, data }) });
@@ -75,6 +75,28 @@ test('provisioning creates once, reuses exact table and repairs missing text fie
   assert.equal(second.fields.length, FACT_FIELDS.length);
   assert.equal(api.calls.filter(call => call.route.endsWith('/tables') && call.method === 'POST').length, 1);
   assert.equal(api.calls.filter(call => call.route.endsWith('/fields') && call.method === 'POST').length, 1);
+});
+
+test('typed provisioning creates a separate native schema and refuses to repurpose a located table', async () => {
+  const api = mockApi();
+  api.tables.push({ name: FACT_TABLE_NAME, table_id: 'tblOldFact' });
+  const oldFields = FACT_FIELDS.map(field_name => ({ field_name, type: 1 }));
+  api.fields.set('tblOldFact', oldFields);
+  const current = { ...config, tableId: 'tblOld', otherHourlyFactTableId: 'tblOldFact' };
+  const created = await ensureFactTable(current, api.fetcher, null, { typed: true });
+  assert.equal(created.created, true);
+  assert.equal(factDashboardSpec(created.fields).tableName, TYPED_FACT_TABLE_NAME);
+  assert.deepEqual(api.fields.get('tblOldFact'), oldFields);
+  assert.ok(!api.calls.some(call => call.route.includes('/tblOldFact/')));
+
+  const renamed = mockApi();
+  renamed.tables.push({ name: TYPED_FACT_TABLE_NAME, table_id: 'tblOldFact' });
+  await assert.rejects(ensureFactTable(current, renamed.fetcher, null, { typed: true }), /其他同步表/);
+  assert.ok(!renamed.calls.some(call => call.route.endsWith('/fields')));
+
+  const missing = mockApi();
+  await assert.rejects(ensureFactTable(current, missing.fetcher, 'tblMissing', { typed: true }), /远端不一致/);
+  assert.ok(!missing.calls.some(call => call.method === 'POST' && call.route.endsWith('/tables')));
 });
 
 test('lost create response reconciles by table name without creating a duplicate', async () => {

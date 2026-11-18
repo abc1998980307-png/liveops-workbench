@@ -29,6 +29,9 @@ METRICS = {
     "t7payin8d_predstl_ord_amt": "结算有效成交金额", "stat_cost": "消耗",
 }
 SOURCES = {"compass_live_snapshot", "compass_history", "compass_history_detail", "realtime_snapshot", "history_report", "historyCore", "historyTrade", "historyBasic", "电商罗盘", "巨量千川", "千川同场报表"}
+CUMULATIVE_DELTA = "累计快照差值"
+HOURLY_SOURCES = ["电商罗盘", "巨量千川", CUMULATIVE_DELTA]
+HOURLY_GRAINS = ["官方小时", "边界快照", "独立对照", "实际采样窗口"]
 UNITS = {"", "元", "分", "人", "人次", "单", "次", "%", "秒", "分钟", "万", "万次", "万人", "万元", "number", "price", "ratio", "duration", "time"}
 REASONS = {"", "未采集", "采集失败", "采样已过期", "单位未对齐", "采样时间未对齐",
            "差额在 5 元容差内（用户确认）", "小时边界快照指标未返回可核验数值", "罗盘千川消耗未返回"}
@@ -36,6 +39,7 @@ WINDOWS = {
     "目标直播间实时大屏；小时边界读数，字段级小时映射未核实",
     "罗盘目标直播间实时大屏；账户范围及准确统计起止未定义；非小时消耗",
     "当前户、目标直播间、全域直播间报表；官方小时桶未取得",
+    "已核验同户同场同口径的实际采样起止",
 }
 
 
@@ -107,15 +111,19 @@ REPORT = {"retrievedAt": stamp, "startedAt": stamp, "endedAt": stamp, "roomState
           "source": choice(SOURCES), "metrics": [METRIC],
           "endpoints": {key: {"ok": boolean, "reused": boolean, "retrievedAt": stamp}
                         for key in ("historyBasic", "historyCore", "historyTrade")}}
-HOURLY = {"source": choice(SOURCES), "metricKey": choice(set(METRICS)),
-          "metricName": choice(set(METRICS.values()) | {"千川消耗", "整体消耗(元)"}),
+HOURLY = {"source": choice(SOURCES | {CUMULATIVE_DELTA}), "metricKey": choice(set(METRICS)),
+          "metricName": choice(set(METRICS.values()) | {"千川消耗", "整体消耗(元)", "累计快照差值消耗"}),
           "value": number, "display": display, "unit": choice(UNITS),
-          "grain": choice({"官方小时", "边界快照", "独立对照"}), "statisticalWindow": statistical_window,
+          "grain": choice(HOURLY_GRAINS), "statisticalWindow": statistical_window,
           "hourStart": stamp, "hourEnd": stamp, "sampledAt": stamp,
           "streamState": choice({"在播读数", "下播后重报", "在播观测", "下播后", "直播状态待确认"}),
-          "valueKind": choice({"官方值", "官方页面快照", "未取得官方值"}),
+          "valueKind": choice({"官方值", "官方页面快照", "未取得官方值", CUMULATIVE_DELTA}),
           "status": choice({"已读取", "缺失", "失败"}), "reason": reason,
-          "version": pattern(r"(?:live|post-live|unknown):\d{4}-\d{2}-\d{2} \d{2}:00:00")}
+          "version": pattern(r"(?:(?:live|post-live|unknown):\d{4}-\d{2}-\d{2} \d{2}:00:00|live)"),
+          "derivation": choice({CUMULATIVE_DELTA}), "platform": choice({"巨量千川"}),
+          "windowStart": stamp, "windowEnd": stamp, "timeZone": choice({"Asia/Shanghai"}),
+          "windowKind": choice({"自然小时边界", "非整点采样窗口"}),
+          "durationMs": lambda value: value if type(value) is int and 3300000 <= value <= 3900000 else None}
 ACCOUNT = {"state": state, "enabled": boolean, "busy": boolean, "historyBusy": boolean,
            "lastCheck": stamp, "lastSync": stamp, "nextSync": stamp}
 TIMED = {"fromAt": stamp, "toAt": stamp, "fromOffsetMs": number, "toOffsetMs": number,
@@ -208,9 +216,9 @@ TOOLS = [
         "omitLive": {"type": "boolean", "default": False}, **PAGE}),
     tool("get_session", "读取单场已保存详情、最近最多120个快照及历史报表；原值、单位和来源分别保留", {"sessionRef": REF}, ("sessionRef",)),
     tool("get_spend_reconciliation", "读取同场罗盘/千川现有消耗对账结果，沿用5元容差，不重新计算", {"sessionRef": REF}, ("sessionRef",)),
-    tool("get_hourly_metrics", "读取小时明细，保留官方小时/边界快照/独立对照、统计窗口和版本；不刷新、不做差分", {
-        "sessionRef": REF, "source": {"type": "string", "enum": ["电商罗盘", "巨量千川"]},
-        "grain": {"type": "string", "enum": ["官方小时", "边界快照", "独立对照"]}, **PAGE}, ("sessionRef",)),
+    tool("get_hourly_metrics", "读取已保存的小时明细和累计快照差值，保留来源、时间窗口和版本；不刷新或重新计算", {
+        "sessionRef": REF, "source": {"type": "string", "enum": HOURLY_SOURCES},
+        "grain": {"type": "string", "enum": HOURLY_GRAINS}, **PAGE}, ("sessionRef",)),
     tool("get_session_timeline", "读取经营场次已确认关联的录制复盘时间轴；无关联时明确返回空，不自动建立关联", {"sessionRef": REF}, ("sessionRef",)),
     tool("get_hot_keywords", "读取本机监控的公开热点词、采样趋势和首次观察时间；不刷新榜单"),
     tool("list_team_overview", "读取本机已保存的团队/店铺/直播号聚合与复盘待办数量；不采集、不返回账户身份或复盘原文"),
@@ -428,7 +436,7 @@ class LiveOpsTools:
         return {"sessionRef": ref, "total": len(rows), "offset": offset, "limit": limit,
                 "hasMore": offset + limit < len(rows), "timeZone": "Asia/Shanghai",
                 "rows": project(rows[offset:offset + limit], [HOURLY]),
-                "note": "官方小时、边界快照、独立对照分别保留；快照不做差分，独立对照不是小时消耗；缺失为null"}
+                "note": "官方小时、边界快照、独立对照和累计快照差值各自保留；差值按实际采样窗口归属，缺失为null"}
 
 
 class MCPServer:

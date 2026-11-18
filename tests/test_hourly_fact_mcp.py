@@ -22,6 +22,11 @@ class HourlyFactMCPTest(unittest.TestCase):
         self.assertEqual(calls[0][0][-3:], ["--execute=true", "--since=" + since, "--limit=1"])
         self.assertFalse(run_sync({"execute": False, "since": since}, runner=runner, node="node").get("delivered"))
         self.assertEqual(len(calls), 1)
+        run_sync({"execute": True, "since": since, "destination": "typed"}, runner=runner, node="node")
+        self.assertEqual(calls[1][0][-1], "--typed=true")
+        self.assertIn("error", run_sync({"execute": True, "since": since, "destination": "invalid"},
+                                        runner=runner, node="node"))
+        self.assertEqual(len(calls), 2)
 
     def test_dispatch_exposes_separate_write_tool_and_redacts_failure(self):
         listed = dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})

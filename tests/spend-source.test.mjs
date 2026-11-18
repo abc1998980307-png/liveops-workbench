@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BrowserEngine } from '../rpa/engine.mjs';
 import { compassSpendSample, qianchuanSpendRequest, qianchuanSpendSample } from '../rpa/spend-source.mjs';
 
 const roomId = '11';
@@ -49,26 +48,4 @@ test('Qianchuan spend requires one matching room row and numeric yuan display', 
   assert.throws(() => qianchuanSpendSample(report(roomId, 0, '-'), roomId, sampledAt), /元金额/);
   assert.throws(() => qianchuanSpendSample(report(roomId, 12.34, '13.34'), roomId, sampledAt), /元金额/);
   assert.throws(() => qianchuanSpendSample({ status_code: 1 }, roomId, sampledAt), /成功状态/);
-});
-
-test('Qianchuan engine stops when current account or login cannot be verified', async () => {
-  const engine = new BrowserEngine('/unused', () => {});
-  let currentUrl = `https://qianchuan.jinritemai.com/home?aavid=${accountId}`;
-  let loggedIn = true, fetches = 0;
-  const page = { isClosed: () => false, url: () => currentUrl,
-    evaluate: async (_fn, request) => {
-      if (!request) return loggedIn;
-      fetches++;
-      assert.equal(request.body.Filters.Conditions.find(item => item.Field === 'room_id').Values[0], roomId);
-      return { status: 200, body: report() };
-    } };
-  engine.sessions.set('provider-qianchuan', { page, context: { pages: () => [page] } });
-  assert.equal((await engine.qianchuanSpend(accountId, room)).amount, '12.34');
-  currentUrl = 'https://qianchuan.jinritemai.com/home?aavid=33';
-  await assert.rejects(() => engine.qianchuanSpend(accountId, room), /当前户/);
-  assert.equal(fetches, 1);
-  currentUrl = `https://qianchuan.jinritemai.com/home?aavid=${accountId}`;
-  loggedIn = false;
-  await assert.rejects(() => engine.qianchuanSpend(accountId, room), /登录态/);
-  assert.equal(fetches, 1);
 });

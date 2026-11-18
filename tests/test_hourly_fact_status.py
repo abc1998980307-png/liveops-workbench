@@ -34,11 +34,39 @@ class HourlyFactStatusTests(unittest.TestCase):
                 db.execute("INSERT INTO attempt VALUES (?,?,?)", ("other:table", 2000000000000, "other detail"))
             result = hourly_fact_status(root, now_ms=1900000000000)
             self.assertEqual((result["delivered"], result["pending"], result["deferred"]), (1, 1, 1))
+            self.assertEqual(result["schemaVersion"], 1)
             self.assertEqual(result["lastSuccess"], "2026-11-17T01:00:00.000Z")
             self.assertIsNotNone(result["nextRetry"])
             self.assertNotIn("private detail", result["error"])
             self.assertFalse(result["enabled"])
             self.assertFalse(result["verified"])
+
+    def test_prefers_typed_target_and_does_not_fall_back_when_invalid(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "hourly-fact-table.json").write_text(json.dumps({
+                "tableName": "小时事实表", "schemaVersion": 1,
+                "appToken": "appSynthetic", "tableId": "tblLegacy"}), encoding="utf-8")
+            typed = root / "hourly-fact-table-v2.json"
+            typed.write_text(json.dumps({"tableName": "小时事实表（数字日期）", "schemaVersion": 2,
+                "appToken": "appSynthetic", "tableId": "tblTyped"}), encoding="utf-8")
+            with sqlite3.connect(root / "hourly-fact-delivery.sqlite") as db:
+                db.executescript("""
+                    CREATE TABLE delivery (destination TEXT, delivered_at TEXT);
+                    CREATE TABLE attempt (destination TEXT, retry_at INTEGER, error TEXT);
+                """)
+                db.execute("INSERT INTO delivery VALUES (?,?)", ("appSynthetic:tblLegacy", "2026-11-17T01:00:00.000Z"))
+                db.execute("INSERT INTO attempt VALUES (?,?,?)", ("appSynthetic:tblTyped", 2000000000000, "private detail"))
+            result = hourly_fact_status(root, now_ms=1900000000000)
+            self.assertEqual((result["schemaVersion"], result["delivered"], result["pending"]), (2, 0, 1))
+            self.assertNotIn("tblTyped", json.dumps(result))
+            self.assertFalse(result["verified"])
+
+            typed.write_text("[]", encoding="utf-8")
+            invalid = hourly_fact_status(root)
+            self.assertFalse(invalid["configured"])
+            self.assertEqual(invalid["delivered"], 0)
+            self.assertEqual(invalid["error"], "本机小时交付状态读取失败")
 
 
 if __name__ == "__main__":

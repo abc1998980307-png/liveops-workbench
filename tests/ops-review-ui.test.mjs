@@ -166,7 +166,7 @@ function coverageHarness() {
   context.account = () => context.state.accounts[0];
   vm.runInNewContext(`
     ${slice(rpa, '  const verified =', '  const uncertain =')}
-    ${slice(rpa, '  function renderCoverage() {', '  function render() {')}
+    ${slice(rpa, '  function qianchuanSampleMessage(', '  function render() {')}
     ${slice(rpa, '  function showQianchuanStatus(', '  function renderCredentials() {')}
   `, context);
   const read = source => ['Status', 'Time', 'Reason'].map(field => $(`rpaCoverage${source}${field}`).textContent);
@@ -215,6 +215,23 @@ test('coverage uses only saved successful collection times and explains current 
   assert.match(read('Qianchuan')[2], /读取本机千川分时采集状态失败.*官网会话状态读取失败/);
 });
 
+test('cumulative coverage distinguishes a baseline, a delta and a subsequent failure', () => {
+  const {context, read, render} = coverageHarness();
+  const baselineAt = '2026-06-01T08:07:00Z', deltaAt = '2026-06-01T09:05:00Z';
+  const format = value => new Date(value).toLocaleString('zh-CN', {dateStyle:'medium', timeStyle:'medium'});
+  const cumulative = {lastSampledAt:baselineAt, latestStatus:'baseline', latestReason:null};
+  context.state.accounts = [{id:'synthetic', state:'ready'}];
+  context.state.qianchuanCumulativeCoverage = {synthetic:cumulative, ignored:{lastCollectedAt:deltaAt}};
+  render();
+  assert.deepEqual(read('Qianchuan'), ['累计快照已采集 · 尚无差值', format(baselineAt), '已保存基线，尚无差值。 尚未取得千川官方分时记录。']);
+  Object.assign(cumulative, {lastSampledAt:deltaAt, lastCollectedAt:deltaAt, latestStatus:'derived'});
+  render();
+  assert.equal(read('Qianchuan')[0], '已有累计快照差值');
+  Object.assign(cumulative, {lastSampledAt:'2026-06-01T10:05:00Z', latestStatus:'read_failed', latestReason:'account_mismatch'});
+  render();
+  assert.deepEqual(read('Qianchuan'), ['累计快照 · 最近采样失败', format(deltaAt), '千川页面与已保存目标户不匹配，已停止采集。 尚未取得千川官方分时记录。']);
+});
+
 test('store registration describes local metadata without implying order collection', async () => {
   const create = () => ({
     textContent:'', children:[], classList:{toggle() {}}, addEventListener() {}, setAttribute() {},
@@ -257,12 +274,17 @@ test('collection detail shows coverage and source state without rendering busine
     endpoints:{one:{ok:true},two:{ok:false}}, metrics:[{display:'SHOULD_NOT_RENDER'}]},
     historyReport:{retrievedAt:new Date().toISOString(), endpoints:{one:{ok:true}},
       metrics:[{display:'SHOULD_NOT_RENDER'}]}, hourly:[{grain:'官方小时', status:'已读取'},
-        {grain:'边界快照', status:'缺失'}] };
-  vm.runInNewContext(`${code}\nrenderCollectionDetail(data);`, {...context, data});
+        {grain:'边界快照', status:'缺失'}, {grain:'实际采样窗口', status:'已读取',
+          source:'累计快照差值', derivation:'累计快照差值', display:'SHOULD_NOT_RENDER'}] };
+  const render = () => vm.runInNewContext(`${code}\nrenderCollectionDetail(data);`, {...context, data});
+  render();
   assert.match(host.innerHTML, /部分来源失败，待核对/);
-  assert.match(host.innerHTML, /官方小时：1\/1.*边界快照：0\/1/);
+  assert.match(host.innerHTML, /官方小时：1\/1.*边界快照：0\/1.*累计快照差值：1\/1/);
   assert.match(host.innerHTML, /读取历史报表|重新读取历史报表/);
-  assert.match(host.innerHTML, /刷新千川分时/);
+  assert.doesNotMatch(host.innerHTML, /采集千川累计快照/);
+  data.room.state = 'live';
+  render();
+  assert.match(host.innerHTML, /采集千川累计快照/);
   assert.doesNotMatch(host.innerHTML, /SHOULD_NOT_RENDER|<svg|<table|本机采样趋势|商品表现/);
 });
 

@@ -3,11 +3,15 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { rpaDataRoot } from '../rpa/platform.mjs';
 import { FeishuClient } from '../rpa/feishu.mjs';
-import { ensureFactTable, FACT_FIELDS, listTables, saveFactLocation } from '../rpa/hourly-fact.mjs';
+import { ensureFactTable, FACT_FIELDS, TYPED_FACT_FIELDS, factTable, listTables, saveFactLocation } from '../rpa/hourly-fact.mjs';
 
+const args = process.argv.slice(2);
+if (args.length > 1 || args.length === 1 && args[0] !== '--typed=true')
+  throw new Error('不支持的小时事实表建表参数');
+const typed = args[0] === '--typed=true';
 const root = rpaDataRoot();
 const dbFile = path.join(root, 'data.sqlite');
-const locationFile = path.join(root, 'hourly-fact-table.json');
+const locationFile = path.join(root, factTable(typed).filename);
 
 async function views(client) {
   const items = []; let cursor = '';
@@ -25,7 +29,7 @@ async function views(client) {
 async function oldMetadata(config) {
   const client = new FeishuClient(config);
   const tables = await listTables(client);
-  const oldIds = [config.tableId, config.reviewTableId].filter(Boolean);
+  const oldIds = [...new Set([config.tableId, config.reviewTableId, config.otherHourlyFactTableId].filter(Boolean))];
   const old = [];
   for (const tableId of oldIds) {
     const table = tables.find(item => item.table_id === tableId);
@@ -51,6 +55,11 @@ function localConfig() {
 try {
   if (!fs.existsSync(dbFile)) throw new Error('本地采集数据库不存在');
   const before = localConfig();
+  const otherLocation = path.join(root, factTable(!typed).filename);
+  if (fs.existsSync(otherLocation)) {
+    const other = JSON.parse(fs.readFileSync(otherLocation, 'utf8'));
+    if (other.appToken === before.config.appToken) before.config.otherHourlyFactTableId = other.tableId;
+  }
   const oldBefore = await oldMetadata(before.config);
   let expected = null;
   if (fs.existsSync(locationFile)) {
@@ -58,14 +67,14 @@ try {
     if (saved.appToken !== before.config.appToken) throw new Error('已保存的小时事实表不属于当前应用');
     expected = saved.tableId;
   }
-  const result = await ensureFactTable(before.config, globalThis.fetch, expected);
+  const result = await ensureFactTable(before.config, globalThis.fetch, expected, { typed });
   const oldAfter = await oldMetadata(before.config);
   if (oldBefore !== oldAfter || before.json !== localConfig().json)
     throw new Error('原有飞书表、视图或同步配置对照不一致');
-  saveFactLocation(locationFile, before.config.appToken, result.tableId);
+  saveFactLocation(locationFile, before.config.appToken, result.tableId, { typed });
   console.log(JSON.stringify({ status: '已建成真实新表', created: result.created,
     fieldCount: result.fields.length, fieldTypes: [...new Set(result.fields.map(item => item.type))],
-    expectedFieldCount: FACT_FIELDS.length, oldMetadataUnchanged: true,
+    expectedFieldCount: (typed ? TYPED_FACT_FIELDS : FACT_FIELDS).length, oldMetadataUnchanged: true,
     oldSyncConfigUnchanged: true, businessRowsWritten: 0 }));
 } catch (error) {
   // The public API client already strips remote messages, request bodies and identifiers.

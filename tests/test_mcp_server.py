@@ -368,6 +368,28 @@ class McpTests(unittest.TestCase):
         self.assertEqual(rows[0]["metricKey"], "online_user_cnt")
         self.assertIsNone(rows[0]["value"])
 
+    def test_hourly_projects_cumulative_delta_with_actual_window_and_redacts_identity(self):
+        ref = self.session_ref()
+        start, end = "2026-11-14T02:07:00.000Z", "2026-11-14T03:05:00.000Z"
+        self.http.data["/api/rpa/session"]["hourly"].append({
+            "source": "累计快照差值", "derivation": "累计快照差值", "platform": "巨量千川",
+            "grain": "实际采样窗口", "metricKey": "stat_cost", "value": 0, "unit": "元",
+            "status": "已读取", "version": "live", "sampledAt": end,
+            "windowStart": start, "windowEnd": end, "windowKind": "非整点采样窗口",
+            "timeZone": "Asia/Shanghai", "durationMs": 3480000,
+            "qianchuanAccountId": UID, "sessionKey": SECRET,
+        })
+        value = self.payload(self.call("get_hourly_metrics", {"sessionRef": ref,
+            "source": "累计快照差值", "grain": "实际采样窗口"}))
+        self.assertEqual(value["total"], 1)
+        self.assertEqual(value["rows"][0], {
+            "source": "累计快照差值", "derivation": "累计快照差值", "platform": "巨量千川",
+            "grain": "实际采样窗口", "metricKey": "stat_cost", "value": 0, "unit": "元",
+            "status": "已读取", "version": "live", "sampledAt": end,
+            "windowStart": start, "windowEnd": end, "windowKind": "非整点采样窗口",
+            "timeZone": "Asia/Shanghai", "durationMs": 3480000,
+        })
+
     def test_timeline_reuses_confirmed_links_and_removes_paths(self):
         value = self.payload(self.call("get_session_timeline", {"sessionRef": self.session_ref()}))
         self.assertTrue(any(item.get("partialObservation") is True for item in objects(value)))

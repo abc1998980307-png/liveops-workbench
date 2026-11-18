@@ -10,9 +10,11 @@ import sys
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 SINCE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z")
-TOOL = {"name": "sync_hourly_fact", "description": "按明确时间下界手动交付本机已核验的小时事实行",
+TOOL = {"name": "sync_hourly_fact", "description": "按明确时间下界手动交付本机小时事实行；累计快照差值需使用适配数字与日期字段的小时事实表",
         "inputSchema": {"type": "object", "properties": {
-            "since": {"type": "string", "description": "UTC ISO 毫秒时间，限定采样和小时下界"},
+            "since": {"type": "string", "description": "UTC ISO 毫秒时间，累计差值的实际窗口须从此时或之后开始"},
+            "destination": {"type": "string", "enum": ["legacy", "typed"], "default": "legacy",
+                            "description": "typed 指向独立数字日期表，支持累计快照差值"},
             "execute": {"type": "boolean", "description": "必须明确为 true"}},
             "required": ["since", "execute"], "additionalProperties": False},
         "annotations": {"readOnlyHint": False, "destructiveHint": False,
@@ -20,7 +22,8 @@ TOOL = {"name": "sync_hourly_fact", "description": "按明确时间下界手动�
 
 
 def run_sync(args, runner=subprocess.run, node=None):
-    if (not isinstance(args, dict) or set(args) != {"since", "execute"} or
+    if (not isinstance(args, dict) or not {"since", "execute"} <= set(args) <= {"since", "execute", "destination"} or
+            args.get("destination", "legacy") not in ("legacy", "typed") or
             args["execute"] is not True or not isinstance(args["since"], str) or
             not SINCE.fullmatch(args["since"])):
         return {"error": {"code": "INVALID_ARGUMENTS", "message": "需明确执行并提供 UTC ISO 毫秒时间"}}
@@ -29,8 +32,10 @@ def run_sync(args, runner=subprocess.run, node=None):
         return {"error": {"code": "NODE_UNAVAILABLE", "message": "本机 Node.js 未配置"}}
     script = Path(__file__).resolve().parent / "scripts" / "sync_hourly_fact.mjs"
     try:
-        result = runner([executable, str(script), "--execute=true", "--since=" + args["since"],
-                         "--limit=1"],
+        command = [executable, str(script), "--execute=true", "--since=" + args["since"], "--limit=1"]
+        if args.get("destination") == "typed":
+            command.append("--typed=true")
+        result = runner(command,
                         capture_output=True, text=True, timeout=180, check=False)
         if result.returncode != 0:
             return {"error": {"code": "SYNC_FAILED", "message": "小时事实交付失败；待同步状态保留，请在本机检查"}}

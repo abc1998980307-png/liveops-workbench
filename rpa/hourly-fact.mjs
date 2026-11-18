@@ -2,9 +2,18 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FeishuClient, FeishuError } from './feishu.mjs';
+import { CUMULATIVE_GRAIN, CUMULATIVE_SOURCE, CUMULATIVE_VERSION, CUMULATIVE_ZONE, MAX_WINDOW_DRIFT_MS,
+  exactInstant, windowKindFor } from './cumulative-spend.mjs';
 
 export const FACT_TABLE_NAME = '小时事实表';
+export const TYPED_FACT_TABLE_NAME = '小时事实表（数字日期）';
 export const FACT_VIEW_NAME = '小时事实';
+export const factTable = typed => typed
+  ? { tableName: TYPED_FACT_TABLE_NAME, filename: 'hourly-fact-table-v2.json', schemaVersion: 2 }
+  : { tableName: FACT_TABLE_NAME, filename: 'hourly-fact-table.json', schemaVersion: 1 };
+export const DELTA_VALUE_FIELD = '累计快照差值消耗（元）';
+export const DELTA_START_FIELD = '采样窗口开始（北京时间）';
+export const DELTA_END_FIELD = '采样窗口结束（北京时间）';
 export const FACT_METRICS = Object.freeze({
   stat_cost: ['官方小时消耗（元）', '巨量千川', '官方小时'],
   online_user_cnt: ['边界快照·在线人数', '电商罗盘', '边界快照'],
@@ -20,10 +29,16 @@ export const FACT_FIELDS = [
   '版本', '来源', '粒度', '采集状态', '同步状态', '采样时间',
   ...Object.values(FACT_METRICS).map(([name]) => name), '指标可信性',
 ];
-export const FACT_NUMBER_FIELDS = Object.freeze(Object.values(FACT_METRICS).map(([name]) => name));
-export const FACT_DATE_FIELDS = Object.freeze(['小时开始（北京时间）', '小时结束（北京时间）', '采样时间']);
+const DELTA_TYPES = Object.freeze({ 推导方式: 1, 千川账户稳定键: 1, 累计口径稳定键: 1, 窗口类型: 1,
+  [DELTA_START_FIELD]: 5, [DELTA_END_FIELD]: 5, [DELTA_VALUE_FIELD]: 2 });
+export const TYPED_FACT_FIELDS = [...FACT_FIELDS, ...Object.keys(DELTA_TYPES)];
+export const FACT_NUMBER_FIELDS = Object.freeze([...Object.values(FACT_METRICS).map(([name]) => name), DELTA_VALUE_FIELD]);
+export const FACT_DATE_FIELDS = Object.freeze(['小时开始（北京时间）', '小时结束（北京时间）', '采样时间',
+  DELTA_START_FIELD, DELTA_END_FIELD]);
 const ID = /^[A-Za-z0-9_-]+$/;
 const HOUR = /^\d{4}-\d{2}-\d{2} \d{2}:00:00$/;
+const HOUR_MS = 3600000;
+const shanghaiWindow = time => new Date(time + 8 * HOUR_MS).toISOString().slice(0, -1).replace('T', ' ');
 
 export function accountStableKey(uid) {
   if (!/^\d{1,30}$/.test(String(uid))) throw new Error('账号身份未核验');
@@ -71,11 +86,43 @@ export function factFields({ accountUid, platform, sessionKey, hourStart, hourEn
   return fields;
 }
 
-export function factSchemaTypes(fields) {
+export function deltaFactFields(accountUid, row) {
+  const { platform, source, derivation, grain, metricKey, unit, status, timeZone, version, valueKind,
+    sessionKey, advertiserKey, scopeKey, windowStart, windowEnd, sampledAt, value, durationMs, windowKind } = row;
+  const start = Date.parse(windowStart), end = Date.parse(windowEnd);
+  if (platform !== '巨量千川' || source !== CUMULATIVE_SOURCE || derivation !== source || valueKind !== source ||
+      grain !== CUMULATIVE_GRAIN || metricKey !== 'stat_cost' || unit !== '元' || status !== '已读取' ||
+      timeZone !== CUMULATIVE_ZONE || version !== CUMULATIVE_VERSION ||
+      !/^session:[a-f0-9]{24}$/.test(sessionKey) || !/^advertiser:[a-f0-9]{24}$/.test(advertiserKey) ||
+      !/^scope:[a-f0-9]{24}$/.test(scopeKey) || !exactInstant(windowStart) || !exactInstant(windowEnd) ||
+      windowEnd !== sampledAt || end - start !== durationMs || Math.abs(durationMs - HOUR_MS) > MAX_WINDOW_DRIFT_MS ||
+      windowKind !== windowKindFor(windowStart, windowEnd) ||
+      shanghaiWindow(start).slice(0, 10) !== shanghaiWindow(end).slice(0, 10) ||
+      !Number.isFinite(value) || value < 0 || !Number.isSafeInteger(Math.round(value * 100)) ||
+      Math.round(value * 100) / 100 !== value)
+    throw new Error('累计快照差值行缺少可核验的采样窗口、口径或数值');
+  const accountKey = accountStableKey(accountUid);
+  return {
+    同步键: JSON.stringify([accountKey, platform, source, sessionKey, advertiserKey, scopeKey, windowStart, windowEnd, version]),
+    账号稳定键: accountKey, 平台: platform, 场次稳定键: sessionKey,
+    版本: version, 来源: source, 粒度: grain, 采集状态: status, 同步状态: '待同步', 采样时间: sampledAt,
+    推导方式: derivation, 千川账户稳定键: advertiserKey, 累计口径稳定键: scopeKey, 窗口类型: windowKind,
+    [DELTA_START_FIELD]: shanghaiWindow(start), [DELTA_END_FIELD]: shanghaiWindow(end),
+    [DELTA_VALUE_FIELD]: value,
+    指标可信性: JSON.stringify({ stat_cost: { status, source, grain, derivation, unit, timeZone,
+      accountBinding: '采样前后核对已保存千川户；与罗盘账号为本机保存映射', windowStart, windowEnd, durationMs } }),
+  };
+}
+
+function expectedType(name) {
+  return FACT_NUMBER_FIELDS.includes(name) ? 2 : FACT_DATE_FIELDS.includes(name) ? 5 : 1;
+}
+
+export function factSchemaTypes(fields, { requireDelta = false } = {}) {
   const types = {};
-  for (const name of FACT_FIELDS) {
+  for (const name of requireDelta ? TYPED_FACT_FIELDS : FACT_FIELDS) {
     const found = fields.filter(field => field.field_name === name);
-    const allowed = FACT_NUMBER_FIELDS.includes(name) ? [1, 2] : FACT_DATE_FIELDS.includes(name) ? [1, 5] : [1];
+    const allowed = requireDelta ? [expectedType(name)] : [1, expectedType(name)];
     if (found.length !== 1 || !allowed.includes(found[0].type))
       throw new FeishuError('小时事实表字段缺失、重复或类型不适配，已停止写入');
     types[name] = found[0].type;
@@ -85,7 +132,7 @@ export function factSchemaTypes(fields) {
 
 export function encodeFactFields(fields, types) {
   const encoded = {};
-  for (const name of FACT_FIELDS) {
+  for (const name of TYPED_FACT_FIELDS) {
     if (!(name in fields)) continue;
     const value = fields[name];
     if (types[name] === 2) {
@@ -96,6 +143,7 @@ export function encodeFactFields(fields, types) {
         encoded[name] = number;
       }
     } else if (types[name] === 5) {
+      if (value === '' || value == null) { encoded[name] = null; continue; }
       const time = name === '采样时间' ? Date.parse(value) : Date.parse(String(value).replace(' ', 'T') + '+08:00');
       if (!Number.isFinite(time)) throw new Error('小时事实日期无效');
       encoded[name] = time;
@@ -103,6 +151,18 @@ export function encodeFactFields(fields, types) {
     else throw new Error('小时事实字段类型未经核验');
   }
   return encoded;
+}
+
+export function factDashboardSpec(fields) {
+  factSchemaTypes(fields, { requireDelta: true });
+  const dimensions = ['账号稳定键', '场次稳定键', '千川账户稳定键', '累计口径稳定键', '版本'];
+  const filters = { 平台: '巨量千川', 来源: CUMULATIVE_SOURCE, 推导方式: CUMULATIVE_SOURCE, 粒度: CUMULATIVE_GRAIN,
+    采集状态: '已读取', 同步状态: '已同步', 版本: CUMULATIVE_VERSION };
+  return { tableName: TYPED_FACT_TABLE_NAME, title: '千川消耗 · 累计快照差值', timezone: CUMULATIVE_ZONE,
+    filter: { conjunction: 'and', conditions: Object.entries(filters).map(([field_name, value]) =>
+      ({ field_name, operator: 'is', value: [value] })) },
+    dimensions, windowStart: DELTA_START_FIELD, windowEnd: DELTA_END_FIELD,
+    value: DELTA_VALUE_FIELD, aggregation: 'none' };
 }
 
 export async function listTables(client) {
@@ -118,47 +178,55 @@ export async function listTables(client) {
   throw new FeishuError('数据表过多，无法完整核对');
 }
 
-export async function ensureFactTable(config, fetcher = globalThis.fetch, expectedTableId = null) {
+export async function ensureFactTable(config, fetcher = globalThis.fetch, expectedTableId = null, { typed = false } = {}) {
   const client = new FeishuClient(config, fetcher);
+  const { tableName } = factTable(typed);
+  const names = typed ? TYPED_FACT_FIELDS : FACT_FIELDS;
+  const typeOf = name => typed ? expectedType(name) : 1;
   const route = `/bitable/v1/apps/${config.appToken}/tables`;
-  let matches = (await listTables(client)).filter(item => item.name === FACT_TABLE_NAME);
+  let matches = (await listTables(client)).filter(item => item.name === tableName);
   if (matches.length > 1) throw new FeishuError('发现多个同名小时事实表，已停止');
   let created = false;
   if (!matches.length) {
+    if (expectedTableId) throw new FeishuError('已保存的小时事实表定位与远端不一致');
     try {
-      await client.request(route, { method: 'POST', body: { table: { name: FACT_TABLE_NAME,
-        default_view_name: FACT_VIEW_NAME, fields: FACT_FIELDS.map(field_name => ({ field_name, type: 1 })) } } });
+      await client.request(route, { method: 'POST', body: { table: { name: tableName,
+        default_view_name: FACT_VIEW_NAME, fields: names.map(field_name => ({ field_name, type: typeOf(field_name) })) } } });
       created = true;
     } catch (error) {
       // A lost response may follow a successful create; explicit API errors are terminal.
       if (error.code || !/请求失败或超时/.test(error.message)) throw error;
     }
-    matches = (await listTables(client)).filter(item => item.name === FACT_TABLE_NAME);
+    matches = (await listTables(client)).filter(item => item.name === tableName);
     if (matches.length !== 1) throw new FeishuError('建表结果无法唯一确认，已停止');
   }
   const tableId = matches[0].table_id;
   if (!ID.test(tableId || '')) throw new FeishuError('小时事实表定位无效');
+  if ([config.tableId, config.reviewTableId, config.otherHourlyFactTableId].includes(tableId))
+    throw new FeishuError('小时事实表定位指向其他同步表，已停止适配');
   if (expectedTableId && tableId !== expectedTableId) throw new FeishuError('已保存的小时事实表定位与远端不一致');
   const tableClient = new FeishuClient({ ...config, tableId }, fetcher);
   let fields = await tableClient.fields();
   if (!fields.some(item => item.field_name === '同步键' && item.type === 1))
     throw new FeishuError('同名小时事实表缺少预期主键字段，已停止适配');
-  for (const name of FACT_FIELDS) {
+  for (const name of names) {
     const found = fields.filter(item => item.field_name === name);
-    if (found.length > 1 || found.some(item => item.type !== 1)) throw new FeishuError('小时事实表同名字段类型或数量不符');
-    if (!found.length) await tableClient.request(`${tableClient.base}/fields`, {
-      method: 'POST', body: { field_name: name, type: 1 },
-    });
+    if (found.length > 1 || found.some(item => item.type !== typeOf(name)))
+      throw new FeishuError('小时事实表同名字段类型或数量不符');
   }
+  for (const name of names.filter(name => !fields.some(field => field.field_name === name)))
+    await tableClient.request(`${tableClient.base}/fields`, { method: 'POST', body: { field_name: name, type: typeOf(name) } });
   fields = await tableClient.fields();
-  if (!FACT_FIELDS.every(name => fields.filter(item => item.field_name === name && item.type === 1).length === 1))
+  if (!names.every(name => fields.filter(item => item.field_name === name && item.type === typeOf(name)).length === 1) ||
+      fields.filter(item => names.includes(item.field_name)).length !== names.length)
     throw new FeishuError('小时事实表字段核验未通过');
-  return { tableId, created, fields: fields.filter(item => FACT_FIELDS.includes(item.field_name)) };
+  return { tableId, created, fields: fields.filter(item => names.includes(item.field_name)) };
 }
 
-export function saveFactLocation(file, appToken, tableId) {
+export function saveFactLocation(file, appToken, tableId, { typed = false } = {}) {
   if (!ID.test(appToken || '') || !ID.test(tableId || '')) throw new Error('小时事实表定位无效');
-  const content = JSON.stringify({ appToken, tableId, tableName: FACT_TABLE_NAME, schemaVersion: 1 }) + '\n';
+  const { tableName, schemaVersion } = factTable(typed);
+  const content = JSON.stringify({ appToken, tableId, tableName, schemaVersion }) + '\n';
   if (fs.existsSync(file)) {
     if (fs.readFileSync(file, 'utf8') === content) return;
     throw new Error('本地小时事实表定位与已保存内容不一致');

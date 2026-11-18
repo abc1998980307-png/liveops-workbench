@@ -9,20 +9,10 @@ import { roomList, historyBounds, historyWindow, historyRange, historyStartDate,
 import { FeishuSync } from './feishu.mjs';
 import { compassSpendSample } from './spend-source.mjs';
 import { reconcileSpend } from './spend-reconciliation.mjs';
-import { boundaryWindow, compassHourlyRows, qianchuanHourlyFailure, qianchuanHourlyRows } from './hourly.mjs';
+import { boundaryWindow, compassHourlyRows } from './hourly.mjs';
+import { CUMULATIVE_ERRORS, MAX_WINDOW_DRIFT_MS, cumulativeError } from './cumulative-spend.mjs';
+import { savedQianchuanAccountId } from './qianchuan-account.mjs';
 import { rpaDataRoot } from './platform.mjs';
-
-function savedQianchuanAccountId(root) {
-  const file = path.join(path.dirname(root), 'qianchuan-current-account.json');
-  let saved;
-  try {
-    if (fs.statSync(file).size > 4096) throw new Error('当前户配置无效');
-    saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch { throw new Error('千川当前户未指定或配置无法读取'); }
-  if (typeof saved?.accountId !== 'string' || !/^\d{1,64}$/.test(saved.accountId))
-    throw new Error('千川当前户 ID 未指定');
-  return saved.accountId;
-}
 
 const HISTORY_SUMMARY_FIELDS = [
   { key: 't7payin8d_predstl_ord_amt', label: '结算有效成交金额', source: 'historyTrade', rawUnit: 'price', unit: '元' },
@@ -59,7 +49,7 @@ export function acquireCollectorGuard(root) {
 
 export class Collector {
   constructor(store, engine) {
-    this.store = store; this.engine = engine; this.busy = new Map(); this.historyBusy = new Map(); this.next = new Map(); this.nextHourly = new Map(); this.generation = new Map(); this.stopping = false;
+    this.store = store; this.engine = engine; this.busy = new Map(); this.historyBusy = new Map(); this.next = new Map(); this.cumulativeBusy = new Map(); this.generation = new Map(); this.stopping = false;
     this.historyRequestSpacingMs = 800;
     this.feishu = new FeishuSync(store);
     this.backfillHourlySnapshots();
@@ -79,20 +69,58 @@ export class Collector {
   }
   async refreshHourly(id, roomId) {
     const account = this.store.account(id);
-    if (!account.enabled || account.name !== this.store.targetName() || !account.uid)
+    if (!account.enabled || account.name !== this.store.targetName() || !account.uid ||
+        account.observedName !== account.name || account.observedUidMatchesStored !== true)
       throw new Error('仅可读取已启用且身份一致的目标罗盘连接');
     const room = this.store.room(id, roomId);
     if (!room) throw new Error('目标场次不在已保存的罗盘目录');
-    const accountId = savedQianchuanAccountId(this.engine.root);
-    const body = await this.engine.qianchuanHourly(accountId, room);
-    const rows = qianchuanHourlyRows(body, account, room, new Date().toISOString());
-    this.store.saveHourly(rows);
-    this.feishu.tick();
-    return { saved: rows.length, room: roomId, sampledAt: new Date().toISOString() };
+    const generation = this.generation.get(id) || 0;
+    const current = () => !this.stopping && generation === (this.generation.get(id) || 0);
+    const result = await this.collectCumulativeSpend(account, room, current);
+    if (result.error) throw new CollectError(CUMULATIVE_ERRORS[result.error], result.error);
+    return { saved: result.status === 'derived' ? 1 : 0, status: result.status, sampledAt: result.sample?.sampledAt || null };
+  }
+  async collectCumulativeSpend(account, room, current, blocked = null) {
+    const key = JSON.stringify([account.id, room.id]);
+    const pending = this.cumulativeBusy.get(key);
+    if (pending) return pending;
+    const task = this.readCumulativeSpend(account, room, current, blocked)
+      .finally(() => this.cumulativeBusy.delete(key));
+    this.cumulativeBusy.set(key, task);
+    return task;
+  }
+  async readCumulativeSpend(account, room, current, blocked) {
+    if (!current()) return { status: 'cancelled' };
+    const latest = this.store.latestCumulativeSpendSample(account.id, room.id);
+    if (latest && Date.now() - Date.parse(latest.sampledAt) < account.interval * 1000 - MAX_WINDOW_DRIFT_MS)
+      return { status: 'not_due', ...(latest.error ? { error: latest.error } : {}) };
+    const resolveAdvertiser = () => savedQianchuanAccountId(this.engine.root, { account, accounts: this.store.accounts() });
+    let advertiser;
+    try { advertiser = resolveAdvertiser(); }
+    catch { blocked = 'account_unconfigured'; }
+    try {
+      if (blocked) throw new CollectError(CUMULATIVE_ERRORS[blocked], blocked);
+      const sample = await this.engine.qianchuanCumulativeSpend(advertiser, room);
+      if (!current()) return { status: 'cancelled' };
+      let stillMapped;
+      try { stillMapped = resolveAdvertiser() === advertiser; } catch { stillMapped = false; }
+      if (!stillMapped)
+        throw new CollectError(CUMULATIVE_ERRORS.account_mismatch, 'account_mismatch');
+      const result = this.store.saveCumulativeSpend(account.id, room.id, advertiser, sample);
+      return { status: result.status, sample: { ...sample, ok: true } };
+    } catch (err) {
+      if (!current()) return { status: 'cancelled' };
+      const { code: error, message } = cumulativeError(err);
+      const sample = { ok: false, error, reason: message, sampledAt: new Date().toISOString() };
+      this.store.saveCumulativeSpend(account.id, room.id, advertiser, sample);
+      return { status: 'read_failed', error, sample };
+    }
   }
   state() {
     return { ready: true, targetName: this.store.targetName(), accounts: this.store.accounts().map(a => ({ ...a, busy: this.busy.has(a.id), historyBusy: this.historyBusy.has(a.id), history: this.store.historyProgress(a.id), historyBatch: this.store.historyBatch(a.id), nextSync: a.enabled ? new Date(this.next.get(a.id) || Date.now()).toISOString() : null, rooms: this.store.rooms(a.id) })), events: this.store.events(), retentionDays: 30, historyBounds: historyBounds(),
-      qianchuanHourlyCoverage: this.store.qianchuanHourlyCoverage() };
+      qianchuanHourlyCoverage: this.store.qianchuanHourlyCoverage(),
+      qianchuanCumulativeCoverage: Object.fromEntries(this.store.accounts().map(a => [a.id,
+        this.store.qianchuanCumulativeCoverage(a.id)])) };
   }
   pause(id, message = '已暂停自动同步') {
     const a = this.store.accounts().find(account => account.id === id);
@@ -131,7 +159,6 @@ export class Collector {
     }
     this.generation.set(id, (this.generation.get(id) || 0) + 1);
     this.next.delete(id);
-    for (const key of this.nextHourly.keys()) if (key.startsWith(`${id}:`)) this.nextHourly.delete(key);
     if (previousConfig !== this.feishu.config) this.feishu.pauseVersion++;
     return { removed: true };
   }
@@ -275,9 +302,7 @@ export class Collector {
       // Poll active rooms first; a bounded number of recent/unknown rooms covers delayed status fields.
       const selected = [...rooms].sort((x, y) => Number(y.state === 'live') - Number(x.state === 'live')).slice(0, 3);
       let failed = 0, successes = 0; const errors = [];
-      let qianchuanAccountId = null, qianchuanAccountError = null;
-      try { qianchuanAccountId = savedQianchuanAccountId(this.engine.root); }
-      catch (error) { qianchuanAccountError = error.message; }
+      let qianchuanBlock = null;
       for (const room of selected) {
         const results = {};
         for (const task of ['base', 'core', 'products']) {
@@ -295,36 +320,23 @@ export class Collector {
           if (!results.core?.ok) throw new Error(results.core?.error || '罗盘 core_data 未返回');
           compassSample = compassSpendSample(results.core.body, room.id, new Date().toISOString());
         } catch (error) { compassSample = { ok: false, reason: String(error.message).slice(0, 120) }; }
-        try {
-          if (qianchuanAccountError) throw new Error(qianchuanAccountError);
-          qianchuanSample = await this.engine.qianchuanSpend(qianchuanAccountId, room);
-        } catch (error) { qianchuanSample = { ok: false, reason: String(error.message).slice(0, 120) }; }
+        const savedRoom = { ...room, today: true, state: normalized.state === 'unknown' ? room.state : normalized.state };
+        this.store.saveRoom(id, savedRoom);
+        const cumulative = await this.collectCumulativeSpend(a, savedRoom, current, qianchuanBlock);
         if (!current()) return;
+        qianchuanSample = cumulative.sample || (cumulative.error ? { ok: false, reason: CUMULATIVE_ERRORS[cumulative.error] } :
+          { ok: false, reason: '累计快照尚未到下次采样时间' });
+        if (cumulative.status === 'read_failed') {
+          if (!qianchuanBlock) this.store.event(id, `千川累计快照：${CUMULATIVE_ERRORS[cumulative.error]}`);
+          if (['account_unconfigured', 'account_mismatch', 'needs_login', 'challenge'].includes(cumulative.error))
+            qianchuanBlock = cumulative.error;
+        }
         normalized.spendReconciliation = reconcileSpend(room.id, compassSample, qianchuanSample,
           { now: Date.now() });
         this.store.snapshot(id, room.id, normalized, results);
-        this.store.saveRoom(id, { ...room, today: true, state: normalized.state === 'unknown' ? room.state : normalized.state, lastSample: new Date().toISOString() });
+        this.store.saveRoom(id, { ...savedRoom, lastSample: new Date().toISOString() });
         const sampledAt = new Date().toISOString();
-        this.store.saveHourly(compassHourlyRows(a, room, normalized, sampledAt));
-        const hourlyKey = `${id}:${room.id}`;
-        const prior = this.store.latestHourlyRead(id, room.id, '巨量千川');
-        const wait = room.state === 'ended' ? 6 * 3600000 : 50 * 60000;
-        if (Date.now() >= (this.nextHourly.get(hourlyKey) || 0) &&
-            (!prior || Date.now() - Date.parse(prior) >= wait)) {
-          this.nextHourly.set(hourlyKey, Date.now() + wait);
-          try {
-            if (qianchuanAccountError) throw new Error(qianchuanAccountError);
-            const body = await this.engine.qianchuanHourly(qianchuanAccountId, room);
-            if (!current()) return;
-            const readAt = new Date().toISOString();
-            const rows = qianchuanHourlyRows(body, a, room, readAt);
-            this.store.saveHourly(rows.length ? rows : [qianchuanHourlyFailure(a, room, readAt, '官方报表未返回当前场次小时桶')]);
-          } catch (error) {
-            const reason = String(error.message).slice(0, 120);
-            this.store.saveHourly([qianchuanHourlyFailure(a, room, new Date().toISOString(), reason)]);
-            this.store.event(id, `千川分时：${reason}`);
-          }
-        }
+        this.store.saveHourly(compassHourlyRows(a, savedRoom, normalized, sampledAt));
       }
       if (!current()) return;
       const state = failed ? (successes ? 'partial' : 'error') : 'ready';
@@ -901,6 +913,7 @@ export class Collector {
     await this.engine.close();
     await Promise.allSettled([...this.busy.values()]);
     await Promise.allSettled([...this.historyBusy.values()]);
+    await Promise.allSettled([...this.cumulativeBusy.values()]);
     this.store.close();
   }
 }
