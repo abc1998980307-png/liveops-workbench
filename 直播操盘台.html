@@ -213,44 +213,7 @@
     .boundary-copy strong { color: #4e5c57; }
     .source-link { display: inline-flex; margin-top: 9px; color: var(--teal); font-size: 10px; text-decoration: none; }
     .source-link:hover { text-decoration: underline; }
-    .sessions-grid { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 16px; align-items: start; }
-    .session-search { margin-bottom: 16px; }
     .session-search-meta { margin: 10px 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
-    .session-hit { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 13px 0; border-top: 1px solid var(--line); }
-    .session-hit-title { font-size: 11px; font-weight: 600; overflow-wrap: anywhere; }
-    .session-hit-time { margin-right: 8px; color: var(--teal); font-variant-numeric: tabular-nums; }
-    .session-hit-file { margin-top: 4px; color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
-    .session-hit-text { font-size: 12px; line-height: 1.7; margin: 7px 0 0; overflow-wrap: anywhere; }
-    .session-hit-actions { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 6px; }
-    .session-hit-actions .source-link { margin: 0; }
-    .session-score { font-weight: 650; color: #3e645a; }
-    .session-note { color: #7b8883; font-size: 10px; }
-    #sessionReviewPanel { scroll-margin-top: 76px; }
-    .review-form { display: grid; gap: 12px; }
-    .review-form label { display: grid; gap: 6px; color: #5f6d68; font-size: 11px; font-weight: 600; }
-    .review-form select, .review-form textarea, .review-form input[type="text"], .review-form input[type="date"] { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink); padding: 9px; font: inherit; font-size: 12px; font-weight: 400; }
-    .review-form textarea { min-height: 96px; resize: vertical; line-height: 1.55; }
-    .review-form select:focus, .review-form textarea:focus { outline: none; border-color: #80b7ad; box-shadow: 0 0 0 3px rgb(20 125 112 / 9%); }
-    .review-form .button-row { flex-wrap: wrap; }
-    .review-form .button-row .btn:disabled { cursor: not-allowed; opacity: .55; }
-    .review-link { display: grid; gap: 10px; padding: 13px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-    .review-link-title { color: var(--ink); font-size: 12px; font-weight: 650; }
-    .review-link-pickers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-    .review-link-page { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .review-link-page .session-search-meta { margin: 0; }
-    .review-form label.review-link-confirm { display: flex; align-items: flex-start; gap: 8px; font-weight: 400; line-height: 1.5; }
-    .review-link-confirm input { margin: 2px 0 0; flex: none; }
-    .review-link-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 7px 14px; margin: 3px 0; }
-    .review-link-metrics div { min-width: 0; font-size: 11px; overflow-wrap: anywhere; }
-    .review-link-metrics strong { display: block; color: var(--ink); font-size: 12px; }
-    #recordingSessionRows .tag { align-self: start; }
-    #recordingSessionRows details { margin-top: 7px; font-size: 11px; line-height: 1.7; }
-    #recordingSessionRows summary { cursor: pointer; }
-    .clip-list { display: grid; gap: 0; }
-    .clip-row { padding: 11px 0; border-bottom: 1px solid #edf1ef; }
-    .clip-row:last-child { border-bottom: 0; }
-    .clip-time { color: #a26836; font-size: 9px; font-variant-numeric: tabular-nums; }
-    .clip-text { color: #46534f; font-size: 10px; line-height: 1.55; margin-top: 5px; }
     .data-source-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
     .source-card { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 15px; box-shadow: var(--shadow); }
     .source-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
@@ -274,10 +237,6 @@
     .settings-status { color: #7c8984; font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
     .settings-status.pending { color: #9a6a25; }
     .settings-note { margin: 0 16px 15px; }
-    .business-subnav { display: flex; width: max-content; max-width: 100%; gap: 3px; padding: 3px; margin: 0 0 16px; border: 1px solid #dfe7e3; border-radius: 6px; background: #edf2ef; }
-    .business-subnav button { min-height: 34px; min-width: 112px; padding: 0 14px; border: 0; border-radius: 4px; background: transparent; color: #5b6a65; font-size: 12px; font-weight: 600; }
-    .business-subnav button:hover { background: #f8fbf9; color: var(--ink); }
-    .business-subnav button[aria-selected="true"] { background: #fff; color: #126c61; box-shadow: 0 1px 2px rgb(18 40 35 / 8%); }
     .business-connect-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 0 0 13px; }
     .business-connect-row .settings-status { margin: 0; }
     #store-connection { margin: 20px 0; scroll-margin-top: 88px; }
@@ -335,13 +294,10 @@
       .topbar { padding: 0 20px; }
       .workspace, .bottom-grid { grid-template-columns: minmax(0, 1fr); }
       .detail-panel { order: -1; }
-      .research-layout, .sessions-grid { grid-template-columns: minmax(0, 1fr); }
+      .research-layout { grid-template-columns: minmax(0, 1fr); }
       .side-stack { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     @media (max-width: 720px) {
-      .review-link-pickers { grid-template-columns: minmax(0, 1fr); }
-      .business-subnav { width: 100%; }
-      .business-subnav button { flex: 1; min-width: 0; }
       .business-connect-row { align-items: flex-start; flex-direction: column; }
       .ops-grid { grid-template-columns: minmax(0, 1fr); }
       .app-shell { display: block; }
@@ -516,12 +472,8 @@
         </section>
 
         <section class="view" id="view-business">
-          <div class="page-head"><div><div class="eyebrow">LIVE BUSINESS & REVIEW</div><h1>经营与复盘</h1><p class="page-desc">查看平台连接、采集校验与飞书交付状态。</p></div></div>
-          <div class="business-subnav" role="tablist" aria-label="经营与复盘模块">
-            <button id="businessDataTab" type="button" role="tab" aria-selected="true" aria-controls="businessDataPane" tabindex="0" data-business-view="business">连接与采集</button>
-            <button id="businessReviewTab" type="button" role="tab" aria-selected="false" aria-controls="view-sessions" tabindex="-1" data-business-view="sessions">场次复盘</button>
-          </div>
-          <div id="businessDataPane" class="business-pane" role="tabpanel" aria-labelledby="businessDataTab">
+          <div class="page-head"><div><div class="eyebrow">LIVE BUSINESS & REVIEW</div><h1>账号连接与采集</h1><p class="page-desc">查看平台连接、采集校验与飞书交付状态。</p></div></div>
+          <div id="businessDataPane">
             <div class="business-connect-row"><a class="btn small" href="#store-connection">前往店铺连接</a></div>
             <section class="rpa-provider-section" id="rpaProviders" aria-label="数据源登录">
               <div class="rpa-provider-heading"><h2>数据源登录</h2></div>
@@ -571,73 +523,14 @@
             <div id="egoWorkspace" style="margin-top:16px"></div>
             <div id="feishuWorkspace"></div>
           </div>
-
-        <section class="business-pane" id="view-sessions" role="tabpanel" aria-labelledby="businessReviewTab" hidden>
-          <div class="page-head"><div><div class="eyebrow">SESSION REVIEW</div><h1>场次复盘</h1><p class="page-desc">找回精彩片段，整理字幕与经营数据，把经验留给下一场。</p></div><div class="button-row"><button class="btn" id="refreshSessions">刷新录屏</button><button class="btn" id="exportSessions">导出清单</button></div></div>
-          <div class="notice"><div><strong>录制状态：</strong>此处仅列出本机录制目录中的实际文件。bililive-go 只会对已绑定的直播间链接启动监测和录制。</div></div>
-          <section class="panel session-search">
-            <div class="panel-head"><div><div class="panel-title">长录制场次</div><div class="panel-subtitle">按录制器场次追踪文件切换与已观察到的视频时长</div></div><button class="btn small" id="refreshRecordingSessions" type="button">刷新场次</button></div>
-            <div class="panel-body"><div class="session-search-meta" id="recordingSessionStatus" role="status" aria-live="polite">正在检查录制场次</div><div id="recordingSessionRows"></div></div>
-          </section>
-          <section class="panel session-search" id="sessionReviewPanel">
-            <div class="panel-head"><div><div class="panel-title">场次复盘记录</div><div class="panel-subtitle">按本机录制场次保存摘要、证据与行动</div></div></div>
-            <div class="panel-body">
-              <form class="review-form" id="sessionReviewForm">
-                <label>录制场次<select id="sessionReviewSelect" required><option value="">选择录制场次</option></select></label>
-                <div class="session-search-meta" id="sessionReviewSource">选择场次后查看录制与归档状态。</div>
-                <section class="review-timeline" aria-label="场次同步时间轴">
-                  <div class="review-timeline-head"><strong>场次时间轴</strong><span id="reviewTimelineStatus" role="status">选择录制场次</span></div>
-                  <div class="review-identity" id="reviewTimelineIdentity"></div>
-                  <div class="review-health" id="reviewTimelineHealth"></div>
-                  <div class="review-cursor"><label for="reviewTimelineCursor">时间光标</label><input id="reviewTimelineCursor" type="range" min="0" max="0" value="0" disabled><output id="reviewTimelineTime">—</output></div>
-                  <div class="review-range"><label>从<input id="reviewTimelineFrom" type="datetime-local" disabled></label><label>至<input id="reviewTimelineTo" type="datetime-local" disabled></label><button class="btn small" id="reviewTimelineFull" type="button" disabled>全场</button></div>
-                  <div class="review-timeline-grid"><div><div class="review-timeline-label">录制片段与事件</div><div id="reviewTimelineSegments"></div><div id="reviewTimelineEvents"></div></div><div><div class="review-timeline-label">经营曲线</div><label class="review-metric-picker">指标<select id="reviewTimelineMetric" disabled></select></label><div id="reviewTimelineChart"></div><div class="review-metric-values" id="reviewTimelineValues"></div></div></div>
-                  <div class="review-timeline-feeds"><div><div class="review-timeline-label">字幕</div><div id="reviewTimelineSubtitles"></div></div><div><div class="review-timeline-label">评论</div><div id="reviewTimelineComments"></div></div><div><div class="review-timeline-label">商品与轮班</div><div id="reviewTimelineProducts"></div></div></div>
-                </section>
-                <div class="review-link" aria-label="罗盘经营场次关联">
-                  <div class="review-link-title">关联罗盘经营场次</div>
-                  <div class="session-search-meta" id="sessionLinkCurrent">选择录制场次后查看经营数据关联。</div>
-                  <div class="review-link-pickers">
-                    <label>罗盘账号<select id="sessionLinkAccount" disabled><option value="">选择经营账号</option></select></label>
-                    <label>本机已保存的经营场次<select id="sessionLinkRoom" disabled><option value="">选择经营场次</option></select></label>
-                  </div>
-                  <div class="review-link-page"><button class="btn small" id="sessionLinkPrevious" type="button" disabled>上一页</button><span class="session-search-meta" id="sessionLinkPage">暂无候选场次</span><button class="btn small" id="sessionLinkNext" type="button" disabled>下一页</button></div>
-                  <label class="review-link-confirm"><input id="sessionLinkConfirmed" type="checkbox" disabled><span>我已核对录制账号、经营账号及场次时间，确认这两场属于同一场直播</span></label>
-                  <div class="button-row"><button class="btn primary" id="saveSessionLink" type="button" disabled>确认关联</button><button class="btn" id="removeSessionLink" type="button" disabled>解除关联</button></div>
-                  <div class="session-search-meta" id="sessionLinkStatus" role="status" aria-live="polite">关联操作不会启动已暂停的罗盘采集。</div>
-                </div>
-                <label>复盘摘要<textarea id="sessionReviewSummary" maxlength="5000" required placeholder="记录可从录屏或字幕核对的事实与判断"></textarea></label>
-                <label>待解决问题<textarea id="sessionReviewIssues" maxlength="3000" placeholder="写下仍需核对的事实或口径"></textarea></label>
-                <div class="review-link-pickers"><label>证据时间点<div class="button-row"><input id="sessionReviewEvidenceAt" type="text" readonly placeholder="—"><button class="btn small" id="sessionReviewUseCursor" type="button" disabled>采用光标</button></div></label><label>负责人<input id="sessionReviewOwner" type="text" maxlength="100" placeholder="填写姓名或岗位"></label></div>
-                <label>后续行动<textarea id="sessionReviewActions" maxlength="3000" placeholder="记录负责人、跟进事项或待核对的问题"></textarea></label>
-                <label>截止日期<input id="sessionReviewDueDate" type="date"></label>
-                <div class="button-row"><button class="btn primary" id="saveSessionReview" type="submit" disabled>保存复盘</button><button class="btn" id="exportSessionReview" type="button" disabled>导出复盘</button></div>
-                <div class="session-search-meta" id="sessionReviewStatus" role="status" aria-live="polite">尚未选择场次。</div>
-              </form>
-            </div>
-          </section>
-          <section class="panel session-search">
-            <div class="panel-head"><div><div class="panel-title">转写字幕搜索</div><div class="panel-subtitle">查找录屏中的原话、字幕时间和对应文件</div></div><button class="btn small" id="exportSessionSearch" type="button" disabled>导出结果</button></div>
-            <div class="panel-body">
-              <form class="research-toolbar" id="sessionSearchForm"><input id="sessionSearchInput" type="search" maxlength="100" required aria-label="搜索录制字幕" placeholder="输入关键词，例如：自然拼读"><button class="btn primary" id="sessionSearchSubmit" type="submit">搜索字幕</button></form>
-              <div class="session-search-meta" id="sessionSearchStatus" role="status" aria-live="polite">搜索本机已生成的 SRT 字幕；时间从对应录屏片段开始计算。</div>
-              <div id="sessionSearchResults"></div>
-            </div>
-          </section>
-          <div class="sessions-grid">
-            <section class="panel"><div class="panel-head"><div><div class="panel-title">本地录屏文件</div><div class="panel-subtitle" id="recordingDirectory">正在读取录制目录</div></div></div><div class="table-wrap"><table><thead><tr><th>文件</th><th>修改时间</th><th>大小</th><th></th></tr></thead><tbody id="sessionRows"></tbody></table></div></section>
-            <section class="panel"><div class="panel-head"><div><div class="panel-title">压缩与转写队列</div><div class="panel-subtitle">录制完成后压缩视频，再生成中文文本与字幕</div></div><span class="tag" id="mediaPipelineStatus">检查中</span></div><div class="panel-body"><div class="boundary-copy" id="mediaPipelineNote">FFmpeg 压缩与 whisper.cpp 转写队列状态读取中。</div><div id="mediaJobRows" class="clip-list"></div></div></section>
-          </div>
-          <div class="footer-note">真实指标应标注来源及更新时间；竞品指标以第三方估算为准，自有账号成交以商家后台为准。</div>
-        </section>
         </section>
 
         <section class="view" id="view-sources">
           <div class="page-head"><div><div class="eyebrow">DATA CONNECTORS</div><h1>数据源接入</h1><p class="page-desc">查看本机组件、账号采集和表格同步的实际状态。</p></div><button class="btn" id="checkSourceStatus">检查数据源状态</button></div>
-          <div class="notice"><div><strong>本机服务：</strong>状态和热点数据通过回环地址转发，服务仅监听本机。罗盘请到“经营与复盘 → 连接与采集”登录；其他经营报表和第三方数据源需各自授权或接口，未接入项会明确显示状态。</div></div>
+          <div class="notice"><div><strong>本机服务：</strong>状态和热点数据通过回环地址转发，服务仅监听本机。罗盘请到“经营与复盘 → 账号连接与采集”登录；其他经营报表和第三方数据源需各自授权或接口，未接入项会明确显示状态。</div></div>
           <p class="settings-status" id="sourceCheckedAt" role="status">等待本机状态检查</p>
           <div class="data-source-grid" id="sourceCards"></div>
-          <div class="footer-note">bililive-go、DailyHotApi、FFmpeg 与 whisper.cpp 的连接状态可在本页或运行设置中查看；罗盘采集请在“经营与复盘 → 经营数据”中登录并管理。KeyBERT 可在热词洞察安装并分析本机转写语料；外部行业报告和平台内容趋势尚未接入。</div>
+          <div class="footer-note">bililive-go、DailyHotApi、FFmpeg 与 whisper.cpp 的连接状态可在本页或运行设置中查看；罗盘采集请在“经营与复盘 → 账号连接与采集”中登录并管理。KeyBERT 可在热词洞察安装并分析本机转写语料；外部行业报告和平台内容趋势尚未接入。</div>
         </section>
 
         <section class="view" id="view-settings">
@@ -716,7 +609,7 @@
             </section>
             <div class="button-row"><button class="btn primary" id="saveSettings">保存设置</button></div>
           </div>
-          <div class="footer-note">罗盘账号和采集频率在“经营与复盘 → 经营数据”中管理。录制参数保存后，可通过上方“保存并应用设置”生效；录制器离线时，点击“启动并连接”即可使用已保存设置。处理队列会等待录屏结束后压缩，源文件清理设置保存后生效；压缩视频、转写文本和字幕会保留。</div>
+          <div class="footer-note">罗盘账号和采集频率在“经营与复盘 → 账号连接与采集”中管理。录制参数保存后，可通过上方“保存并应用设置”生效；录制器离线时，点击“启动并连接”即可使用已保存设置。处理队列会等待录屏结束后压缩，源文件清理设置保存后生效；压缩视频、转写文本和字幕会保留。</div>
         </section>
       </div>
     </main>
@@ -733,10 +626,10 @@
       {id:"dailyhot", name:"DailyHotApi", short:"热", desc:"抖音当前热点榜", status:"检查中", cls:"", note:"公开热点榜", detail:"读取公开热点榜及热度值；不提供关键词搜索量、长尾词扩展或关联度。"},
       {id:"buzz", name:"whisper.cpp", short:"转", desc:"Apple Silicon 本地语音转写", status:"检查中", cls:"", note:"离线中文转写", detail:"本地运行多语言 Whisper 模型；录屏先压缩，再从压缩视频提取音轨转写为 TXT 和 SRT。"},
       {id:"keybert", name:"KeyBERT", short:"词", desc:"转写语料关键词提取", status:"检查中", cls:"", note:"本地文本分析", detail:"从本机 TXT / SRT 转写语料抽取关键词并保留出处；不会提供抖音实时热搜或真实搜索量。"},
-      {id:"playwright", name:"本机采集器", short:"RPA", desc:"罗盘后台自动同步", status:"检查中", cls:"", note:"数据保存在本机", detail:"在独立浏览器窗口登录罗盘后，自动采集直播场次和经营指标。在“经营与复盘 → 经营数据”中管理连接与同步频率。"},
+      {id:"playwright", name:"本机采集器", short:"RPA", desc:"罗盘后台自动同步", status:"检查中", cls:"", note:"数据保存在本机", detail:"在独立浏览器窗口登录罗盘后，自动采集直播场次和经营指标。在“经营与复盘 → 账号连接与采集”中管理连接与同步频率。"},
       {id:"compass", name:"电商罗盘", short:"罗", desc:"自己账号的直播经营数据", status:"检查中", cls:"", note:"第一方实绩", detail:"使用你在本机登录的罗盘会话，采集该账号可查看的直播指标、商品表现和场次状态。"},
-      {id:"feishu", name:"飞书多维表格", short:"表", desc:"罗盘场次自动同步", status:"检查中", cls:"", note:"官方开放接口", detail:"按账号和场次更新同一行；同步开关、目标表格、字段与失败原因在经营与复盘 → 经营数据中管理。"},
-      {id:"qianchuan", name:"巨量千川", short:"川", desc:"广告消耗与投放报表", status:"未接入", cls:"", note:"自动采集待接入", detail:"尚未集成自动消耗采集或广告账户绑定。经营数据中的 Ego 记录只表示此前人工核验结果，不代表实时连接。"},
+      {id:"feishu", name:"飞书多维表格", short:"表", desc:"罗盘场次自动同步", status:"检查中", cls:"", note:"官方开放接口", detail:"按账号和场次更新同一行；同步开关、目标表格、字段与失败原因在经营与复盘 → 账号连接与采集中管理。"},
+      {id:"qianchuan", name:"巨量千川", short:"川", desc:"广告消耗与投放报表", status:"未接入", cls:"", note:"自动采集待接入", detail:"尚未集成自动消耗采集或广告账户绑定。账号连接与采集中的 Ego 记录只表示此前人工核验结果，不代表实时连接。"},
       {id:"industryContent", name:"行业内容数据", short:"行", desc:"行业内容与直播趋势", status:"未接入", cls:"estimate", note:"第三方估算", detail:"需要合法数据来源和授权；行业估算不能当作自家真实成交。"},
       {id:"industryProduct", name:"行业商品数据", short:"商", desc:"行业与商品趋势", status:"未接入", cls:"estimate", note:"第三方估算", detail:"需要合法数据来源和授权；本机尚未建立连接。"},
       {id:"platformTrends", name:"平台内容趋势", short:"趋", desc:"公开内容趋势", status:"未接入", cls:"", note:"趋势指数", detail:"趋势指数不等同于店铺搜索量或成交数据。"}
@@ -744,9 +637,7 @@
     let accounts = [];
     let selectedId = null;
     let keywordResults = [];
-    let sessions = [];
-    let sessionSearchData = null;
-    let sessionSearchRequest = 0;
+    let recordingFileCount = 0;
     let serviceState = {};
     let serviceStatusLoading = null;
     let hotUpdateTime = null;
@@ -778,11 +669,6 @@
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.error || `本机服务返回 ${response.status}`);
       return body;
-    }
-    function formatBytes(size) {
-      if (size < 1024) return `${size} B`;
-      if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-      return `${(size / (1024 * 1024)).toFixed(1)} MB`;
     }
     function formatTime(value) {
       const date = new Date(value);
@@ -822,7 +708,7 @@
       const liveCount = accounts.filter(a => a.state === "live").length;
       document.getElementById("statLive").innerHTML = `${liveCount} <span class="stat-note">场</span>`;
       document.getElementById("statBound").innerHTML = `${accounts.filter(a => a.roomUrl || a.profileUrl || a.profileCandidate).length} <span class="stat-note">个</span>`;
-      document.getElementById("statRecording").innerHTML = `${sessions.length} <span class="stat-note">个文件</span>`;
+      document.getElementById("statRecording").innerHTML = `${recordingFileCount} <span class="stat-note">个文件</span>`;
       document.getElementById("navLiveCount").textContent = String(liveCount).padStart(2,"0");
       if (!accounts.some(a => a.id === selectedId)) selectedId = accounts[0]?.id;
       document.querySelectorAll("tr[data-account]").forEach(row => {
@@ -923,16 +809,14 @@
       }
       renderKeywords();
     }
-    async function refreshSessions() {
+    async function refreshRecordingCount() {
       try {
         const result = await apiRequest("/api/sessions");
-        sessions = result.recordings || [];
-        document.getElementById("recordingDirectory").textContent = result.directory;
-      } catch (error) {
-        sessions = [];
-        document.getElementById("recordingDirectory").textContent = "本机录制目录不可用";
+        recordingFileCount = result.recordings?.length ?? 0;
+      } catch {
+        recordingFileCount = 0;
       }
-      renderSessions(); renderAccounts();
+      renderAccounts();
     }
     function renderRecorder() {
       const connected = Boolean(recorderState?.connected);
@@ -1003,7 +887,7 @@
           const result = await apiRequest(`/api/recorder/${action}`, {method:"POST", body:"{}"});
           recorderState = result;
           settingsData = await apiRequest("/api/settings");
-          await Promise.allSettled([refreshServiceStatus(), refreshAccounts(), refreshSessions()]);
+          await Promise.allSettled([refreshServiceStatus(), refreshAccounts(), refreshRecordingCount()]);
           toast({start:"录制器已连接，可在账号详情中开启监测", restart:"已保存的录制参数已应用", stop:"录制器已停止"}[action]);
         }
       } catch (error) {
@@ -1057,7 +941,7 @@
         mediaStatus.textContent = mediaProblem || (!media.compressionReady ? "FFmpeg 不可用，无法压缩录屏。" : media.transcriptionReady ? `压缩与转写已就绪；模型：${media.model}` : `压缩已就绪；转写未就绪，压缩任务仍会执行。模型路径：${media.model || "未设置"}`);
         mediaStatus.className = mediaProblem || !media.compressionReady ? "settings-status pending" : "settings-status";
       }
-      if (mediaBadge) mediaBadge.textContent = media.storageError || media.workerError || media.workerAlive === false ? "处理已暂停" : !media.compressionReady ? "压缩组件未就绪" : media.transcriptionReady ? "已就绪" : "压缩就绪 / 转写未就绪";
+      if (mediaBadge) mediaBadge.textContent = media.storageError || media.workerError || media.workerAlive === false ? "处理已暂停" : !media.enabled ? "已关闭" : !media.compressionReady ? "压缩组件未就绪" : media.transcriptionReady ? "已就绪" : "压缩就绪 / 转写未就绪";
       renderRecorder();
       const dailyStatus = document.getElementById("dailyhotSettingsStatus");
       const dailyBadge = document.getElementById("dailyhotSettingsBadge");
@@ -1148,12 +1032,12 @@
       if (recorderPollTimer) clearInterval(recorderPollTimer);
       if (window.location.protocol === "file:") return;
       const dashboard = settingsData?.dashboard || {};
-      accountRefreshTimer = setInterval(() => { refreshAccounts(); refreshSessions(); }, (dashboard.accountRefreshSeconds || 10) * 1000);
+      accountRefreshTimer = setInterval(() => { refreshAccounts(); refreshRecordingCount(); }, (dashboard.accountRefreshSeconds || 10) * 1000);
       hotwordsRefreshTimer = setInterval(() => { refreshServiceStatus(); refreshHotwords(); }, (dashboard.hotwordsRefreshSeconds || 300) * 1000);
       recorderPollTimer = setInterval(() => { if (!document.hidden && ["monitor", "settings"].includes(currentView) && !recorderBusy) refreshRecorder(); }, 5000);
     }
     async function refreshAll() {
-      await Promise.allSettled([refreshServiceStatus(), refreshAccounts(), refreshHotwords(), refreshSessions(), refreshSettings(), refreshRecorder()]);
+      await Promise.allSettled([refreshServiceStatus(), refreshAccounts(), refreshHotwords(), refreshRecordingCount(), refreshSettings(), refreshRecorder()]);
     }
     function sourceDetail(i) {
       return sources[i]?.detail || "暂未配置接入方式。";
@@ -1171,7 +1055,7 @@
         <div class="chart-heading"><span>场次趋势</span><span class="chart-legend">经营数据源未连接</span></div>
         <div class="chart-box"><div class="table-empty" style="padding:32px 0">bililive-go 提供开播与录制状态；观看、互动和成交数据需另接授权来源。</div></div>
         <div class="source-note" style="text-align:left;margin-top:3px">${esc(a.origin || "本机采集状态")} · 最近检查 ${timeNow()}</div>
-        <div class="detail-actions"><button class="btn small" id="toggleMonitor" ${!(a.roomUrl || a.profileUrl || a.profileCandidate) ? "disabled" : ""}>${a.monitoring ? "暂停监测" : "开启监测"}</button><button class="btn small" id="openReview">查看录屏</button><button class="btn small" id="removeAccount">移出列表</button></div></div>`;
+        <div class="detail-actions"><button class="btn small" id="toggleMonitor" ${!(a.roomUrl || a.profileUrl || a.profileCandidate) ? "disabled" : ""}>${a.monitoring ? "暂停监测" : "开启监测"}</button><button class="btn small" type="button" data-go-view="business">账号连接与采集</button><button class="btn small" id="removeAccount">移出列表</button></div></div>`;
       document.getElementById("detailSource").addEventListener("click", () => toast("bililive-go 只返回状态，不提供观看人数、互动或成交额"));
       document.getElementById("toggleMonitor").addEventListener("click", async () => {
         if (!(a.roomUrl || a.profileUrl || a.profileCandidate)) { toast("请先添加抖音主页链接"); return; }
@@ -1180,7 +1064,6 @@
           await refreshAccounts(); toast(a.monitoring ? "已暂停监测" : a.profileUrl || a.profileCandidate ? "已开启主页检测，正在识别直播间" : "已开启监测");
         } catch (error) { toast(error.message); }
       });
-      document.getElementById("openReview").addEventListener("click", () => switchView("sessions"));
       document.getElementById("removeAccount").addEventListener("click", async () => {
         if (!window.confirm(`将“${a.name}”从本地监控列表移除？`)) return;
         try {
@@ -1189,110 +1072,25 @@
         } catch (error) { toast(error.message); }
       });
     }
-    function renderSessions() {
-      document.getElementById("sessionRows").innerHTML = sessions.length ? sessions.map(file => `<tr><td><div class="account-name">${esc(file.name)}</div><div class="account-id">${esc(file.path)}</div></td><td>${formatTime(file.modified)}</td><td>${formatBytes(file.size)}</td><td><button class="table-action" type="button" data-recording-path="${esc(file.path)}" title="在文件管理器中显示此文件">打开文件位置</button></td></tr>`).join("") : `<tr><td colspan="4"><div class="table-empty">录制目录中还没有视频文件</div></td></tr>`;
-      refreshMediaJobs();
-    }
-    async function searchSessionSubtitles() {
-      const query = document.getElementById("sessionSearchInput").value.trim();
-      const status = document.getElementById("sessionSearchStatus");
-      const results = document.getElementById("sessionSearchResults");
-      const submit = document.getElementById("sessionSearchSubmit");
-      const exportButton = document.getElementById("exportSessionSearch");
-      const request = ++sessionSearchRequest;
-      sessionSearchData = null;
-      exportButton.disabled = true;
-      results.replaceChildren();
-      if (!query || query.length > 100) { status.textContent = "请输入 1 到 100 个字符的搜索词。"; return; }
-      submit.disabled = true;
-      status.textContent = "正在搜索本机字幕…";
-      try {
-        const data = await apiRequest(`/api/session-search?q=${encodeURIComponent(query)}&limit=50`);
-        if (request !== sessionSearchRequest) return;
-        sessionSearchData = data;
-        status.textContent = `已检查 ${data.filesScanned} 份字幕，显示 ${data.count} 条匹配。${data.truncated ? "已达到扫描或结果上限，仅显示部分结果。" : ""}${data.filesScanned === 0 ? "录屏完成并生成 SRT 字幕后即可检索。" : data.count === 0 ? "没有匹配，请尝试其他关键词。" : "时间从对应录屏片段开始计算。"}`;
-        results.innerHTML = data.results.map(item => `<article class="session-hit"><div><div class="session-hit-title"><span class="session-hit-time">${esc(item.timestamp)}</span>${esc(item.account)}</div><div class="session-hit-file">${esc(item.file)}</div><p class="session-hit-text">${esc(item.text)}</p></div><div class="session-hit-actions">${item.recordingPath ? `<button class="btn small" type="button" data-recording-path="${esc(item.recordingPath)}">打开文件位置</button>` : `<span class="session-note">未找到唯一对应录屏</span>`}<a class="source-link" href="${esc(item.subtitleUrl)}" target="_blank" rel="noreferrer">查看字幕</a></div></article>`).join("");
-        exportButton.disabled = data.count === 0;
-      } catch (error) {
-        if (request === sessionSearchRequest) status.textContent = `搜索失败：${error.message}。可点击搜索重试。`;
-      } finally {
-        if (request === sessionSearchRequest) submit.disabled = false;
-      }
-    }
-    function exportSessionSearch() {
-      if (!sessionSearchData?.results?.length) return;
-      downloadCsv("字幕搜索结果.csv", [["搜索词", "账号目录", "录屏名称", "片段内时间", "开始秒数", "字幕原话", "录屏相对路径", "结果是否截断"], ...sessionSearchData.results.map(item => [sessionSearchData.query, item.account, item.file, item.timestamp, item.seconds, item.text, item.recordingPath || "", sessionSearchData.truncated ? "是" : "否"])]);
-      toast("当前字幕搜索结果已导出");
-    }
-    async function refreshMediaJobs() {
-      try {
-        const data = await apiRequest("/api/media/jobs");
-        const status = document.getElementById("mediaPipelineStatus");
-        const note = document.getElementById("mediaPipelineNote");
-        const badge = document.getElementById("mediaSettingsBadge");
-        const problem = data.storageError || data.workerError || (data.workerAlive === false ? "后台处理线程已停止，请重启工作台。" : "");
-        if (problem) { status.textContent = "处理已暂停"; note.textContent = problem; }
-        else if (!data.enabled) { status.textContent = "已关闭"; note.textContent = "自动压缩与转写已关闭。"; }
-        else if (!data.compressionReady) { status.textContent = "压缩工具未就绪"; note.textContent = "FFmpeg 当前不可用，无法压缩录屏。"; }
-        else { status.textContent = data.workerRunning ? "处理中" : data.transcriptionReady ? "自动压缩与转写已启用" : "自动压缩已启用"; note.textContent = `处理顺序：录屏完成 → 压缩 MP4${data.keepOriginal ? "（保留原文件）" : " → 校验后删除原文件"}${data.transcriptionReady ? " → 中文语音转写" : "；转写组件未就绪时仍会完成压缩"}。`; }
-        if (badge) badge.textContent = problem ? "处理已暂停" : !data.enabled ? "已关闭" : !data.compressionReady ? "压缩组件未就绪" : data.transcriptionReady ? "已就绪" : "压缩就绪 / 转写未就绪";
-        const rows = document.getElementById("mediaJobRows");
-        if (rows) rows.innerHTML = data.jobs?.length ? data.jobs.map(job => `<div class="clip-row"><div class="clip-time">${esc(job.stage || (job.status === "queued" ? "排队中" : job.status))}</div><div class="clip-text">${esc(job.name)}<div class="button-row">${job.compressedPath ? `<button class="btn small" type="button" data-recording-path="${esc(job.compressedPath)}">打开压缩视频位置</button>` : job.sourcePath ? `<button class="btn small" type="button" data-recording-path="${esc(job.sourcePath)}">打开原文件位置</button>` : ""}${job.transcriptUrl ? `<a class="source-link" href="${esc(job.transcriptUrl)}" target="_blank" rel="noreferrer">转写文本</a>` : ""}${job.subtitlesUrl ? `<a class="source-link" href="${esc(job.subtitlesUrl)}" target="_blank" rel="noreferrer">字幕</a>` : ""}${job.canRetry ? `<button class="btn small" type="button" data-media-retry="${esc(job.id)}" ${!data.enabled ? "disabled" : ""}>重试处理</button>` : ""}${job.canRecoverTail ? `<button class="btn small" type="button" data-media-recover="${esc(job.id)}" ${!data.enabled ? "disabled" : ""}>恢复末尾残包</button>` : ""}</div>${job.tailRecovery ? `<div class="settings-status">恢复范围：末尾 ${formatBytes(job.tailRecovery.removedBytes)}，原文件保留。只恢复收到的有效内容，不补回断流画面。</div>` : job.sourceDeleted ? `<div class="settings-status">原录屏已清理，保留压缩视频及已生成的文本、字幕。</div>` : ""}${job.error ? `<details style="color:#b74c47"><summary>查看失败原因</summary><div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(job.error)}</div></details>` : ""}</div></div>`).join("") : `<div class="table-empty" style="padding:20px 0">${problem ? "任务记录暂不可显示，原录屏保留。" : data.ready ? "尚无处理任务；新录屏结束后会自动进入队列。" : "压缩工具就绪后，队列会自动启用。"}</div>`;
-      } catch (error) {
-        const status = document.getElementById("mediaPipelineStatus");
-        if (status) status.textContent = "队列不可用";
-      }
-    }
-    async function retryMediaJob(id, recoverTail, button) {
-      button.disabled = true;
-      try {
-        const result = await apiRequest("/api/media/retry", {method:"POST", body:JSON.stringify({id, recoverTail})});
-        toast(result.alreadyQueued ? "任务已在队列中" : "已加入处理队列");
-        closeModal();
-        await refreshMediaJobs();
-      } catch (error) {
-        toast(error.message);
-        button.disabled = false;
-      }
-    }
-    document.getElementById("mediaJobRows").addEventListener("click", event => {
-      const retry = event.target.closest("button[data-media-retry]");
-      if (retry) { retryMediaJob(retry.dataset.mediaRetry, false, retry); return; }
-      const recover = event.target.closest("button[data-media-recover]");
-      if (!recover) return;
-      const id = recover.dataset.mediaRecover;
-      openModal("恢复末尾残包", "<p>仅当损坏位于 FLV 最后一个 H.264 视频包时，才会保留之前的完整内容，生成并严格校验压缩视频，再生成文本与字幕。</p><p>损坏的原文件会保留。发现中间损坏或不支持的格式时会停止，不会删除原件，也无法补回断流期间未收到的画面。</p>", '<button class="btn" id="cancelMediaRecovery">取消</button><button class="btn primary" id="confirmMediaRecovery">恢复并保留原件</button>');
-      document.getElementById("cancelMediaRecovery").addEventListener("click", closeModal);
-      document.getElementById("confirmMediaRecovery").addEventListener("click", event => retryMediaJob(id, true, event.currentTarget));
-    });
-    const validViews = new Set(["monitor", "business", "keywords", "sessions", "sources", "settings"]);
+    const validViews = new Set(["monitor", "business", "keywords", "sources", "settings"]);
     const storeRoute = "store-connection";
     function switchView(route) {
       // Older bookmarks can name the retired page or one of its tabs.
       const showStores = route === storeRoute || /^operations(?:[/?#].*)?$|^ops-(?:overview|team|stores|brands|calendar)$/.test(route);
-      const name = showStores ? "business" : route;
+      const name = showStores || route === "sessions" ? "business" : route;
       if (!validViews.has(name)) return;
       const fromMobileNavigation = document.body.classList.contains("nav-open");
       currentView = name;
-      const topLevelView = name === "sessions" ? "business" : name;
-      document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === `view-${topLevelView}`));
-      const showingReview = name === "sessions";
-      document.getElementById("businessDataPane").hidden = showingReview;
-      document.getElementById("view-sessions").hidden = !showingReview;
-      document.getElementById("businessDataTab").setAttribute("aria-selected", String(!showingReview));
-      document.getElementById("businessDataTab").tabIndex = showingReview ? -1 : 0;
-      document.getElementById("businessReviewTab").setAttribute("aria-selected", String(showingReview));
-      document.getElementById("businessReviewTab").tabIndex = showingReview ? 0 : -1;
+      document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === `view-${name}`));
       document.querySelectorAll(".nav-button[data-view]").forEach(b => {
-        b.classList.toggle("active", b.dataset.view === topLevelView);
-        if (b.dataset.view === topLevelView) b.setAttribute("aria-current", "page");
+        b.classList.toggle("active", b.dataset.view === name);
+        if (b.dataset.view === name) b.setAttribute("aria-current", "page");
         else b.removeAttribute("aria-current");
       });
-      const labels = {monitor:"直播监控", business:"经营与复盘", keywords:"热词洞察", sessions:"经营与复盘", sources:"数据源接入", settings:"运行设置"};
+      const labels = {monitor:"直播监控", business:"账号连接与采集", keywords:"热词洞察", sources:"数据源接入", settings:"运行设置"};
       document.getElementById("breadcrumbTitle").textContent = labels[name];
       setNavigation(false);
       if (fromMobileNavigation) document.getElementById("mainContent").focus({preventScroll:true});
-      if (name === "sessions") refreshSessions();
       if (name === "keywords") { window.LiveKeywords?.refresh(); window.LiveHotInsights?.refresh(); }
       if (name === "sources") refreshServiceStatus();
       if (name === "settings") refreshSettings();
@@ -1357,24 +1155,15 @@
     }
     function exportAccounts() { downloadCsv("直播账号列表.csv", [["账号名称","抖音号","类型","状态","直播间链接","录制状态","数据来源"], ...accounts.map(a=>[a.name,a.handle,a.type === "own" ? "自有" : "竞品",a.state === "live" ? "直播中" : a.state === "pending" ? "待接入直播间" : "未开播",a.roomUrl,a.recording ? "录制中" : "未录制",a.origin])]); toast("账号列表已导出"); }
     function exportKeywords() { downloadCsv("抖音热点榜.csv", [["热点词","榜单热度","上榜时间","来源","链接"], ...keywordResults.map(k=>[k.title,k.hot,formatTime(k.timestamp),"DailyHotApi",k.url])]); toast("当前热点榜已导出"); }
-    function exportSessions() { downloadCsv("本地录屏文件.csv", [["文件名","相对路径","修改时间","文件大小"], ...sessions.map(file=>[file.name,file.path,formatTime(file.modified),formatBytes(file.size)])]); toast("本地录屏清单已导出"); }
     function generateKeywords() {
       renderKeywords();
       toast("已筛选 DailyHotApi 当前热点榜；未查询长尾搜索词库");
     }
     document.addEventListener("click", event => {
-      const button = event.target.closest("[data-view], [data-go-view]");
-      if (button) switchView(button.dataset.goView ?? button.dataset.view);
-    });
-    document.querySelectorAll("[data-business-view]").forEach(tab => tab.addEventListener("click", () => switchView(tab.dataset.businessView)));
-    document.querySelector(".business-subnav[role='tablist']").addEventListener("keydown", event => {
-      const tabs = [...event.currentTarget.querySelectorAll("[role='tab']")];
-      const current = tabs.indexOf(document.activeElement);
-      if (current < 0 || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-      event.preventDefault();
-      const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (current + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length;
-      tabs[next].focus();
-      switchView(tabs[next].dataset.businessView);
+      const button = event.target.closest("[data-view], [data-go-view], [data-business-view], #openReview");
+      if (!button) return;
+      const {goView, view, businessView} = button.dataset;
+      switchView(goView ?? view ?? businessView ?? (button.id === "openReview" ? "sessions" : undefined));
     });
     document.querySelectorAll("[data-recorder-action]").forEach(b => b.addEventListener("click", () => runRecorderAction(b.dataset.recorderAction)));
     function setNavigation(open) {
@@ -1414,7 +1203,6 @@
       }
     });
     document.getElementById("refreshBtn").addEventListener("click", refreshAll);
-    document.getElementById("refreshSessions").addEventListener("click", refreshSessions);
     for (const id of settingIds) {
       const field = document.getElementById(id);
       const markDirty = () => { dirtySettings.add(id); settingsEditVersion++; };
@@ -1429,25 +1217,12 @@
     document.getElementById("keywordForm").addEventListener("submit", event => { event.preventDefault(); generateKeywords(); });
     document.getElementById("exportAccounts").addEventListener("click", exportAccounts);
     document.getElementById("exportKeywords").addEventListener("click", exportKeywords);
-    document.getElementById("exportSessions").addEventListener("click", exportSessions);
-    document.getElementById("sessionSearchForm").addEventListener("submit", event => { event.preventDefault(); searchSessionSubtitles(); });
-    document.getElementById("exportSessionSearch").addEventListener("click", exportSessionSearch);
-    document.getElementById("view-sessions").addEventListener("click", async event => {
-      const button = event.target.closest("button[data-recording-path]");
-      if (!button || button.disabled) return;
-      button.disabled = true;
-      try {
-        await apiRequest("/api/recordings/reveal", {method:"POST", body:JSON.stringify({path:button.dataset.recordingPath})});
-        toast("已在文件管理器中显示录屏文件");
-      } catch (error) { toast(error.message); }
-      finally { button.disabled = false; }
-    });
     document.getElementById("checkSourceStatus").addEventListener("click", async event => {
       const button = event.currentTarget; button.disabled = true; button.textContent = "检查中…";
       try { await refreshServiceStatus(); } finally { button.disabled = false; button.textContent = "检查数据源状态"; }
     });
     document.getElementById("transcribeBtn")?.addEventListener("click", () => toast("Buzz 转写服务未安装"));
-    renderAccounts(); renderDetail(); renderKeywords(); renderSources(); renderSessions();
+    renderAccounts(); renderDetail(); renderKeywords(); renderSources();
     if (window.location.protocol === "file:") {
       window.location.replace("http://127.0.0.1:8765/");
     } else {
@@ -1460,8 +1235,6 @@
   <script src="/feishu-ui.js"></script>
   <script src="/dependency-ui.js"></script>
   <script src="/hot-service-ui.js"></script>
-  <script src="/recording-sessions-ui.js"></script>
-  <script src="/session-timeline-ui.js"></script>
   <script src="/operations-ui.js"></script>
   <script src="/hot-insights-ui.js"></script>
   <script src="/keyword-ui.js"></script>

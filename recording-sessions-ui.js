@@ -1,5 +1,10 @@
 (() => {
   const $ = id => document.getElementById(id);
+  function formatBytes(size) {
+    if (size < 1024) return `${size} B`;
+    if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+    return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  }
   let loading = false;
   const submitting = new Set();
   let recordingSessions = [];
@@ -97,7 +102,7 @@
     $('saveSessionLink').disabled = $('sessionLinkConfirmed').disabled || !$('sessionLinkConfirmed').checked;
     $('saveSessionLink').textContent = businessBusy ? '正在保存…' : linked ? same ? '已关联' : '确认改绑' : '确认关联';
     $('removeSessionLink').disabled = !selectedReviewId || !linked || businessBusy;
-    $('sessionLinkStatus').textContent = businessActionMessage || businessError || (selectedReviewId && !businessAccounts.length ? '尚无可选罗盘账号；请先在经营与复盘 → 经营数据中添加账号并保存场次。' : selectedReviewId && businessAccountId && !account?.uid ? '该经营账号尚未核验 UID，暂不能关联。' : '关联只读取本机记录，不会启动已暂停的罗盘采集。');
+    $('sessionLinkStatus').textContent = businessActionMessage || businessError || (selectedReviewId && !businessAccounts.length ? '尚无可选罗盘账号；请先在经营与复盘 → 账号连接与采集中添加账号并保存场次。' : selectedReviewId && businessAccountId && !account?.uid ? '该经营账号尚未核验 UID，暂不能关联。' : '关联只读取本机记录，不会启动已暂停的罗盘采集。');
     if (!selectedReviewId) {
       $('sessionLinkCurrent').textContent = '选择录制场次后查看经营数据关联。';
     } else if (!linked) {
