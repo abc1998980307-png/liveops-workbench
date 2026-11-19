@@ -211,8 +211,9 @@ class RecorderManager:
                 if isinstance(room, dict) and room.get("url"):
                     url = str(room["url"]).rstrip("/")
                     rooms[url] = {"url": url, "is_listening": False, "scheme": ""}
+        # The profile poller registers newly discovered rooms after connection.
         for account in self._read(self.root / "accounts.json", []):
-            if not isinstance(account, dict):
+            if not isinstance(account, dict) or account.get("profileUrl"):
                 continue
             url = str(account.get("roomUrl", "")).strip().rstrip("/")
             if url and url not in rooms:

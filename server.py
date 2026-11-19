@@ -303,8 +303,47 @@ def account_by_id(accounts, account_id):
 
 def has_profile_link_candidate(value):
     return isinstance(value, str) and bool(re.search(
-        r"https://(?:(?:www\.)?douyin\.com/(?:user|share/user)/|v\.douyin\.com/)", value, re.IGNORECASE
+        r"https://(?:(?:www\.)?(?:ies)?douyin\.com/(?:user|share/user)/|v\.douyin\.com/)", value, re.IGNORECASE
     ))
+
+
+def profile_candidate_link(account):
+    if account.get("roomUrl"):
+        return None
+    return next((value for value in (account.get("handle"), account.get("name"))
+                 if has_profile_link_candidate(value)), None)
+
+
+def profile_name_fields(account, candidate=None):
+    name = account.get("name") or ""
+    sec_user_id = account.get("secUserId")
+    nickname = account.get("profileNickname") or None
+    if nickname == sec_user_id:
+        nickname = None
+    if account.get("nameSource") not in ("manual", "profile") and name and (
+        name in (account.get("handle"), sec_user_id, candidate)
+        or (candidate and has_profile_link_candidate(name))
+    ):
+        name = ""
+    if nickname:
+        status, reason = "read", None
+    elif account.get("profileError"):
+        status, reason = "error", account["profileError"]
+    elif candidate:
+        status, reason = "pending", "尚未解析主页分享链接，请先开启主页检测"
+    elif not account.get("monitoring"):
+        status, reason = "pending", "尚未开启主页检测"
+    elif account.get("profileStatus") in ("offline", "live"):
+        status, reason = "pending", "抖音主页未返回昵称，将在下次检查时重试"
+    else:
+        status, reason = "pending", "正在等待抖音主页返回昵称"
+    return {"name": name, "profileNickname": nickname, "nicknameStatus": status, "nicknameReason": reason}
+
+
+def _profile_room_history(account, room_url):
+    urls = [*account.get("retiredRoomUrls", []), account.get("roomUrl", "")]
+    return list(dict.fromkeys(normalized_url(url) for url in urls if url and
+                              normalized_url(url) != normalized_url(room_url)))
 
 
 def set_profile_result(account_id, profile_url, now, result=None, error=None):
@@ -323,11 +362,16 @@ def set_profile_result(account_id, profile_url, now, result=None, error=None):
             account["profileStatus"] = result["status"]
             account["profileError"] = None
             if result.get("status") == "live" and result.get("roomUrl"):
+                account["retiredRoomUrls"] = _profile_room_history(account, result["roomUrl"])
                 account["roomUrl"] = result["roomUrl"]
-                account["retiredRoomUrls"] = result.get("retiredRoomUrls", account.get("retiredRoomUrls", []))
             nickname = result.get("nickname")
-            if nickname and (not account.get("name") or account["name"] == account.get("handle")):
-                account["name"] = nickname
+            if nickname and nickname != account.get("secUserId"):
+                update_name = (account.get("nameSource") == "profile"
+                               or not profile_name_fields(account)["name"])
+                account["profileNickname"] = nickname
+                if update_name:
+                    account["name"] = nickname
+                    account["nameSource"] = "profile"
         write_accounts(accounts)
         return dict(account)
 
@@ -368,42 +412,31 @@ def _other_account_uses_room(accounts, account_id, room_url):
     return False
 
 
-def _sync_profile_room(account, room_url):
-    rooms = service_request(BGO, path="/api/lives", timeout=5) or []
+def _sync_profile_room(account, rooms):
+    room_url = account["roomUrl"]
     room = next((item for item in rooms if normalized_url(item.get("live_url", "")) == normalized_url(room_url)), None)
     if not room:
         service_request(BGO, method="POST", path="/api/lives", payload=[{"url": room_url, "listen": True}], timeout=15)
     elif not room.get("listening"):
         service_request(BGO, path=f"/api/lives/{urllib.parse.quote(str(room['id']))}/start", timeout=10)
 
-    previous = normalized_url(account.get("roomUrl", ""))
-    retired = list(dict.fromkeys(
-        normalized_url(url) for url in account.get("retiredRoomUrls", []) if url
-    ))
-    if previous and previous != normalized_url(room_url):
-        retired.append(previous)
-    retired = [url for url in dict.fromkeys(retired) if url != normalized_url(room_url)]
     all_accounts = read_accounts()
-    for old_url in retired:
+    for old_url in account.get("retiredRoomUrls", []):
         if _other_account_uses_room(all_accounts, account.get("id"), old_url):
             continue
         old = next((item for item in rooms if normalized_url(item.get("live_url", "")) == old_url), None)
         if old and old.get("listening") and not old.get("recording") and not old.get("status"):
             service_request(BGO, path=f"/api/lives/{urllib.parse.quote(str(old['id']))}/stop", timeout=10)
-    return retired
 
 
-def _retire_offline_profile_room(account):
-    room_url = normalized_url(account.get("roomUrl", ""))
-    if not room_url:
-        return
+def _retire_offline_profile_rooms(account, rooms):
+    urls = _profile_room_history(account, "")
     accounts = read_accounts()
-    if _other_account_uses_room(accounts, account.get("id"), room_url):
-        return
-    rooms = service_request(BGO, path="/api/lives", timeout=5) or []
-    room = next((item for item in rooms if normalized_url(item.get("live_url", "")) == room_url), None)
-    if room and room.get("listening") and not room.get("recording") and not room.get("status"):
-        service_request(BGO, path=f"/api/lives/{urllib.parse.quote(str(room['id']))}/stop", timeout=10)
+    for room in rooms:
+        room_url = normalized_url(room.get("live_url", ""))
+        if (room_url in urls and room.get("listening") and not room.get("recording") and not room.get("status")
+                and not _other_account_uses_room(accounts, account.get("id"), room_url)):
+            service_request(BGO, path=f"/api/lives/{urllib.parse.quote(str(room['id']))}/stop", timeout=10)
 
 
 def profile_monitor_tick(now=None, resolver=None):
@@ -421,24 +454,28 @@ def profile_monitor_tick(now=None, resolver=None):
         for account in due_accounts:
             try:
                 result = resolver(account["secUserId"])
-                if result.get("status") == "live" and result.get("roomUrl"):
-                    with ACCOUNT_LOCK:
-                        current = account_by_id(read_accounts(), account["id"])
-                        if not current or not current.get("monitoring") or current.get("profileUrl") != account["profileUrl"]:
-                            continue
-                        retired = _sync_profile_room(current, result["roomUrl"])
-                        set_profile_result(account["id"], account["profileUrl"], checked_at,
-                                           result={**result, "retiredRoomUrls": retired})
-                else:
-                    with ACCOUNT_LOCK:
-                        current = account_by_id(read_accounts(), account["id"])
-                        if not current or not current.get("monitoring") or current.get("profileUrl") != account["profileUrl"]:
-                            continue
-                        if result.get("status") == "offline":
-                            _retire_offline_profile_room(current)
-                        set_profile_result(account["id"], account["profileUrl"], checked_at, result=result)
-            except (OSError, ValueError, ProfileLookupError, urllib.error.URLError) as error:
+            except (OSError, ValueError, ProfileLookupError) as error:
                 set_profile_result(account["id"], account["profileUrl"], checked_at, error=error)
+                continue
+            with ACCOUNT_LOCK:
+                current = set_profile_result(account["id"], account["profileUrl"], checked_at, result=result)
+                if not current or not current.get("roomUrl"):
+                    continue
+                rooms = available_recorder_rooms()
+                if rooms is None:
+                    continue
+                sync_error = None
+                try:
+                    if result.get("status") == "live" and result.get("roomUrl"):
+                        _sync_profile_room(current, rooms)
+                    elif result.get("status") == "offline":
+                        _retire_offline_profile_rooms(current, rooms)
+                except (OSError, ValueError, KeyError):
+                    sync_error = "录制器同步失败，将在下次主页检测时重试"
+                if current.get("recorderSyncError") != sync_error:
+                    accounts = read_accounts()
+                    account_by_id(accounts, current["id"])["recorderSyncError"] = sync_error
+                    write_accounts(accounts)
     finally:
         PROFILE_MONITOR_LOCK.release()
 
@@ -468,6 +505,13 @@ def recorder_rooms_for_accounts():
     return rooms
 
 
+def available_recorder_rooms():
+    try:
+        return recorder_rooms_for_accounts()
+    except (OSError, ValueError):
+        return None
+
+
 def account_snapshot(rooms):
     recorder_connected = rooms is not None
     room_by_url = {normalized_url(room.get("live_url", "")): room for room in rooms or []}
@@ -479,11 +523,11 @@ def account_snapshot(rooms):
         room = room_by_url.get(room_url) if room_url else None
         tracked_urls.update(normalized_url(url) for url in [room_url, *account.get("retiredRoomUrls", [])] if url)
         is_profile = bool(account.get("profileUrl"))
-        profile_candidate = not is_profile and not room_url and has_profile_link_candidate(account.get("handle") or account.get("name"))
+        candidate = profile_candidate_link(account) if not is_profile else None
         monitoring = bool(account.get("monitoring")) if is_profile else bool(room and room.get("listening"))
         profile_status = account.get("profileStatus")
         profile_error = account.get("profileError")
-        if not recorder_connected and not (is_profile and not monitoring):
+        if not recorder_connected and not (is_profile or candidate):
             state = "unavailable"
         elif room and room.get("last_error"):
             state = "error"
@@ -496,6 +540,8 @@ def account_snapshot(rooms):
                 state = "error"
             elif profile_status == "offline":
                 state = "offline"
+            elif profile_status == "live":
+                state = "live"
             else:
                 state = "pending"
         else:
@@ -506,6 +552,10 @@ def account_snapshot(rooms):
             )
         if state == "unavailable":
             room_label = "录制器未连接"
+        elif is_profile and monitoring and profile_status == "live" and not recorder_connected:
+            room_label = "主页检测到开播，录制器未连接"
+        elif is_profile and monitoring and account.get("recorderSyncError") and recorder_connected:
+            room_label = account["recorderSyncError"]
         elif room:
             room_label = room.get("room_name") or "直播间"
         elif is_profile and monitoring and profile_status == "live":
@@ -518,13 +568,14 @@ def account_snapshot(rooms):
             room_label = "正在检查主页开播状态"
         elif is_profile:
             room_label = "主页已添加，尚未开启监测"
-        elif profile_candidate:
+        elif candidate:
             room_label = "已识别主页分享链接，可开启监测"
         else:
             room_label = "尚未绑定直播间链接" if not room_url else "等待开播"
         output.append({
             **account,
-            "profileCandidate": profile_candidate,
+            **(profile_name_fields(account, candidate) if is_profile or candidate else {}),
+            "profileCandidate": bool(candidate),
             "bgoId": room.get("id") if room else None,
             "state": state,
             "monitoring": monitoring,
@@ -535,7 +586,7 @@ def account_snapshot(rooms):
             "hostName": room.get("host_name") if room else None,
             "viewers": "—",
             "gmv": "—",
-            "origin": "抖音主页检测 + bililive-go" if is_profile else "抖音主页分享链接" if profile_candidate else "bililive-go 状态" if room else "待连接直播间",
+            "origin": ("抖音主页检测 + bililive-go" if recorder_connected else "抖音主页检测") if is_profile else "抖音主页分享链接" if candidate else "bililive-go 状态" if room else "待连接直播间",
         })
 
     for room in rooms or []:
@@ -1249,10 +1300,7 @@ class Handler(BaseHTTPRequestHandler):
             self.serve_transcript(path[len("/transcripts/"):])
             return
         if path == "/api/accounts":
-            try:
-                rooms = recorder_rooms_for_accounts()
-            except (OSError, ValueError):
-                rooms = None
+            rooms = available_recorder_rooms()
             self.send_json({"accounts": account_snapshot(rooms), "connected": rooms is not None})
             return
         if path == "/api/hotwords":
@@ -1678,19 +1726,19 @@ class Handler(BaseHTTPRequestHandler):
             name = str(payload.get("name", "")).strip()
             handle = str(payload.get("handle", "")).strip()
             account_type = payload.get("type", "own")
-            profile_url = str(payload.get("profileUrl", "")).strip()
+            profile_input = str(payload.get("profileUrl", "")).strip()
+            profile_url = ""
             room_url = normalized_url(str(payload.get("roomUrl", "")))
             profile = None
-            if profile_url:
+            if profile_input:
                 try:
-                    profile = normalize_profile_link(profile_url)
+                    profile = normalize_profile_link(profile_input)
                 except ProfileLookupError as error:
                     self.send_json({"error": str(error)}, 400)
                     return
                 profile_url = profile["profileUrl"]
                 handle = handle or profile["secUserId"]
-                name = name or handle
-            if not name or not handle or account_type not in ("own", "competitor"):
+            if (not profile and not (name and handle)) or account_type not in ("own", "competitor"):
                 self.send_json({"error": "请提供抖音主页链接和账号类型"}, 400)
                 return
             parsed = urllib.parse.urlparse(room_url) if room_url else None
@@ -1710,6 +1758,8 @@ class Handler(BaseHTTPRequestHandler):
                 account.update({
                     "profileUrl": profile_url,
                     "secUserId": profile["secUserId"],
+                    "nameSource": "manual" if name else None,
+                    "profileNickname": None,
                     "profileStatus": "not_checked",
                     "profileError": None,
                     "profileLastCheck": None,
@@ -1718,16 +1768,16 @@ class Handler(BaseHTTPRequestHandler):
                 })
             with ACCOUNT_LOCK:
                 accounts = read_accounts()
-                existing_profile = next(
-                    (item for item in accounts if profile_url and item.get("profileUrl") == profile_url), None,
-                )
-                if existing_profile:
-                    self.send_json({"error": "该账号已经存在", "existingAccountId": existing_profile["id"]}, 409)
+                existing = next((item for item in accounts if (
+                    (profile and (item.get("profileUrl") == profile_url
+                                  or item.get("secUserId") == profile["secUserId"]
+                                  or profile_candidate_link(item) in (profile_url, profile_input)))
+                    or (item.get("handle") or "").lower() == handle.lower()
+                )), None)
+                if existing:
+                    self.send_json({"error": "该账号已经存在", "existingAccountId": existing["id"]}, 409)
                     return
-                if any(item.get("handle", "").lower() == handle.lower() for item in accounts):
-                    self.send_json({"error": "该账号已经存在"}, 409)
-                    return
-                if room_url:
+                if room_url and not profile:
                     try:
                         service_request(BGO, method="POST", path="/api/lives", payload=[{"url": room_url, "listen": False}], timeout=15)
                     except (OSError, ValueError, urllib.error.URLError) as error:
@@ -1735,7 +1785,10 @@ class Handler(BaseHTTPRequestHandler):
                         return
                 accounts.append(account)
                 write_accounts(accounts)
-            RECORDER.state()
+            if profile:
+                account.update(profile_name_fields(account))
+            elif room_url:
+                RECORDER.state()
             self.send_json({"account": account, "needsRoomUrl": not bool(room_url or profile_url)}, 201)
             return
 
@@ -1875,44 +1928,42 @@ class Handler(BaseHTTPRequestHandler):
                     if not account:
                         self.send_json({"error": "账号不存在"}, 404)
                         return
-                    if (enabled and not account.get("roomUrl") and not account.get("profileUrl")
-                            and has_profile_link_candidate(account.get("handle") or account.get("name"))):
+                    candidate = profile_candidate_link(account) if enabled and not account.get("profileUrl") else None
+                    if candidate:
                         try:
-                            profile = normalize_profile_link(account.get("handle") or account.get("name"))
+                            profile = normalize_profile_link(candidate)
                         except ProfileLookupError as error:
-                            self.send_json({"error": str(error)}, 400)
+                            account["profileError"] = str(error).replace("\n", " ")[:220]
+                            write_accounts(accounts)
+                            self.send_json({"error": account["profileError"]}, 400)
                             return
-                        if account.get("name") == account.get("handle"):
-                            account["name"] = profile["secUserId"]
+                        account["name"] = profile_name_fields(account, candidate)["name"]
                         account["handle"] = profile["secUserId"]
-                        account.update({
-                            "profileUrl": profile["profileUrl"],
-                            "secUserId": profile["secUserId"],
-                            "profileStatus": "not_checked",
-                            "profileError": None,
-                            "profileLastCheck": None,
-                            "profileNextCheckAt": None,
-                            "retiredRoomUrls": [],
-                        })
+                        account.update(profile)
                     if not (account.get("roomUrl") or account.get("profileUrl")):
                         self.send_json({"error": "请先添加抖音主页链接"}, 409)
                         return
                     if account.get("profileUrl"):
                         account["monitoring"] = enabled
                         account["profileStatus"] = "checking" if enabled else "paused"
-                        account["profileError"] = None
+                        if enabled:
+                            account["profileError"] = None
                         account["profileNextCheckAt"] = datetime.now(timezone.utc).isoformat() if enabled else None
                         write_accounts(accounts)
                         if enabled:
                             PROFILE_MONITOR_WAKE.set()
                         elif account.get("roomUrl") and not _other_account_uses_room(accounts, account["id"], account["roomUrl"]):
-                            rooms = service_request(BGO, path="/api/lives", timeout=5) or []
-                            room = next((item for item in rooms if normalized_url(item.get("live_url", "")) == normalized_url(account["roomUrl"])), None)
+                            rooms = available_recorder_rooms()
+                            room = next((item for item in rooms or [] if normalized_url(item.get("live_url", "")) == normalized_url(account["roomUrl"])), None)
                             if room and room.get("listening"):
                                 service_request(BGO, path=f"/api/lives/{urllib.parse.quote(str(room['id']))}/stop", timeout=10)
+                                RECORDER.state()
                     else:
-                        rooms = service_request(BGO, path="/api/lives")
-                        room = next((item for item in rooms or [] if normalized_url(item.get("live_url", "")) == normalized_url(account["roomUrl"])), None)
+                        rooms = available_recorder_rooms()
+                        if rooms is None:
+                            self.send_json({"error": "录制器未连接，暂不能监测直播间"}, 503)
+                            return
+                        room = next((item for item in rooms if normalized_url(item.get("live_url", "")) == normalized_url(account["roomUrl"])), None)
                         if not room and enabled:
                             service_request(BGO, method="POST", path="/api/lives", payload=[{"url": account["roomUrl"], "listen": True}])
                         elif room:
@@ -1920,8 +1971,9 @@ class Handler(BaseHTTPRequestHandler):
                             service_request(BGO, path=f"/api/lives/{urllib.parse.quote(str(room['id']))}/{action}")
                         account["monitoring"] = enabled
                         write_accounts(accounts)
-                RECORDER.state()
-                self.send_json({"ok": True, "accounts": account_snapshot(recorder_rooms_for_accounts())})
+                        RECORDER.state()
+                rooms = available_recorder_rooms()
+                self.send_json({"ok": True, "accounts": account_snapshot(rooms), "connected": rooms is not None})
             except (OSError, ValueError, urllib.error.URLError) as error:
                 self.send_json({"error": str(error)}, 502)
             return

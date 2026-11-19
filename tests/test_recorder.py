@@ -111,6 +111,15 @@ special_template_default:
         self.assertEqual(state["recordingCount"], 0)
         self.assertTrue(all(not room["is_listening"] for room in self.runtime_value("live_rooms")))
 
+    def test_room_found_by_profile_is_not_imported_before_connection(self):
+        room_url = "https://live.douyin.com/1111111111"
+        self.manager._write(self.root / "accounts.json", [{
+            "profileUrl": "https://www.douyin.com/user/SyntheticStartupProfile",
+            "roomUrl": room_url, "monitoring": True,
+        }])
+        self.assertEqual(self.manager.start()["roomCount"], 0)
+        self.assertEqual(self.runtime_value("live_rooms"), [])
+
     def test_restart_preserves_monitoring_and_room_removal(self):
         self.save_accounts("https://live.douyin.com/123", "https://live.douyin.com/456")
         self.manager.start()

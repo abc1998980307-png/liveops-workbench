@@ -292,7 +292,7 @@ class RpaHttpTests(unittest.TestCase):
                 result = json.loads(data)
                 self.assertFalse(result["connected"])
                 self.assertEqual([(row["id"], row["state"]) for row in result["accounts"]],
-                                 [("saved-profile", "paused"), ("enabled-profile", "unavailable")])
+                                 [("saved-profile", "paused"), ("enabled-profile", "offline")])
 
                 status, data = self.request("POST", "/api/accounts", json.dumps({
                     "type": "own", "profileUrl": f"https://douyin.com/share/user/{profile_id}/?from=fixture",
@@ -328,7 +328,8 @@ class RpaHttpTests(unittest.TestCase):
                 self.assertEqual(account["profileUrl"], profile_url)
                 self.assertEqual(account["secUserId"], profile_id)
                 self.assertEqual(account["type"], "own")
-                self.assertEqual(account["name"], profile_id)
+                self.assertEqual(account["name"], "")
+                self.assertEqual(account["nicknameStatus"], "pending")
                 self.assertEqual(account["roomUrl"], "")
                 self.assertFalse(account["monitoring"])
                 self.assertFalse(created["needsRoomUrl"])
@@ -367,7 +368,7 @@ class RpaHttpTests(unittest.TestCase):
                 saved = json.loads(account_file.read_text(encoding="utf-8"))[0]
                 self.assertEqual(saved["profileUrl"], profile_url)
                 self.assertEqual(saved["secUserId"], profile_id)
-                self.assertEqual(saved["name"], profile_id)
+                self.assertEqual(saved["name"], "")
                 self.assertTrue(saved["monitoring"])
 
     def test_pausing_profile_keeps_a_shared_room_running_for_another_account(self):
