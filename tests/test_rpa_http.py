@@ -292,7 +292,8 @@ class RpaHttpTests(unittest.TestCase):
                 result = json.loads(data)
                 self.assertFalse(result["connected"])
                 self.assertEqual([(row["id"], row["state"]) for row in result["accounts"]],
-                                 [("saved-profile", "paused"), ("enabled-profile", "offline")])
+                                 [("saved-profile", "paused"), ("enabled-profile", "unknown")])
+                self.assertFalse(result["accounts"][1]["profileAutoReadEnabled"])
 
                 status, data = self.request("POST", "/api/accounts", json.dumps({
                     "type": "own", "profileUrl": f"https://douyin.com/share/user/{profile_id}/?from=fixture",
@@ -307,7 +308,7 @@ class RpaHttpTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 result = json.loads(data)
                 self.assertTrue(result["connected"])
-                self.assertEqual([row["state"] for row in result["accounts"]], ["paused", "offline"])
+                self.assertEqual([row["state"] for row in result["accounts"]], ["paused", "unknown"])
             self.assertEqual(account_file.read_bytes(), original)
 
     def test_profile_link_account_can_be_created_and_monitored_without_room_url(self):
@@ -334,9 +335,15 @@ class RpaHttpTests(unittest.TestCase):
                 self.assertFalse(account["monitoring"])
                 self.assertFalse(created["needsRoomUrl"])
 
-                status, data = self.request("POST", f"/api/accounts/{account['id']}/monitor", json.dumps({
-                    "enabled": True,
-                }), {"Content-Type": "application/json"})
+                route = f"/api/accounts/{account['id']}/monitor"
+                headers = {"Content-Type": "application/json"}
+                original = account_file.read_bytes()
+                status, _ = self.request("POST", route, '{"enabled":true}', headers)
+                self.assertEqual(status, 409)
+                self.assertEqual(account_file.read_bytes(), original)
+
+                with mock.patch.object(server, "PROFILE_AUTO_READ_ENABLED", True):
+                    status, data = self.request("POST", route, '{"enabled":true}', headers)
                 self.assertEqual(status, 200)
                 self.assertTrue(json.loads(data)["ok"])
                 saved = json.loads(account_file.read_text(encoding="utf-8"))[0]
@@ -354,6 +361,7 @@ class RpaHttpTests(unittest.TestCase):
                 "type": "competitor", "roomUrl": "", "monitoring": False,
             }]), encoding="utf-8")
             with mock.patch.object(server, "ACCOUNT_FILE", account_file), \
+                 mock.patch.object(server, "PROFILE_AUTO_READ_ENABLED", True), \
                  mock.patch.object(server, "RECORDER") as recorder, \
                  mock.patch.object(server, "service_request", return_value=[]), \
                  mock.patch.object(server, "normalize_profile_link", return_value={
@@ -382,6 +390,7 @@ class RpaHttpTests(unittest.TestCase):
                     "id": profile_id, "name": "主页账号", "handle": "profile-id",
                     "type": "own", "profileUrl": "https://www.douyin.com/user/profile-id",
                     "secUserId": "profile-id", "roomUrl": room_url, "monitoring": True,
+                    "profileReason": "room_verified", "profileSyncedRoomUrl": room_url,
                 },
                 {"id": "other-account", "name": "其他账号", "handle": "other", "type": "own", "roomUrl": room_url},
             ]), encoding="utf-8")
@@ -392,6 +401,8 @@ class RpaHttpTests(unittest.TestCase):
                 return [room] if method == "GET" and path == "/api/lives" else {"ok": True}
 
             with mock.patch.object(server, "ACCOUNT_FILE", account_file), \
+                 mock.patch.object(server, "PROFILE_AUTO_READ_ENABLED", True), \
+                 mock.patch.object(server, "PROFILE_RECORDER_SYNC_ENABLED", True), \
                  mock.patch.object(server, "RECORDER") as recorder, \
                  mock.patch.object(server, "service_request", side_effect=request):
                 recorder.state.return_value = {"connected": True}

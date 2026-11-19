@@ -1,10 +1,9 @@
-import json
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from douyin_profile import ProfileLookupError, normalize_profile_link, profile_state_from_response
+from douyin_profile import ProfileLookupError, normalize_profile_link
 
 
 PROFILE_ID = "MS4wLjABAAAA1234567890"
@@ -67,41 +66,6 @@ class DouyinProfileTests(unittest.TestCase):
         ):
             with self.subTest(url=url), self.assertRaises(ProfileLookupError):
                 normalize_profile_link(url)
-
-    def test_parses_live_room_and_offline_states(self):
-        live = {
-            "status_code": 0,
-            "user": {
-                "nickname": "主播",
-                "room_data": json.dumps({"status": 2, "owner": {"web_rid": "1234567890"}}),
-            },
-        }
-        self.assertEqual(profile_state_from_response(live), {
-            "status": "live", "nickname": "主播", "roomUrl": "https://live.douyin.com/1234567890",
-        })
-        self.assertEqual(profile_state_from_response({"status_code": 0, "user": {"nickname": "主播", "room_data": ""}}), {
-            "status": "offline", "nickname": "主播", "roomUrl": None,
-        })
-        self.assertEqual(profile_state_from_response({"status_code": 0, "user": {"room_data": {"status": 4}}})["status"], "offline")
-
-    def test_rejects_unrecognized_status_and_invalid_user(self):
-        for body in (
-            {"status_code": 2, "status_msg": "UserId不合法", "user": {}},
-            {"status_code": 0, "user": {"room_data": {"status": 7}}},
-            {"status_code": 0, "user": {"room_data": {"status": 2}}},
-        ):
-            with self.subTest(body=body), self.assertRaises(ProfileLookupError):
-                profile_state_from_response(body)
-
-    def test_missing_status_and_unsafe_numeric_room_id_are_errors(self):
-        with self.assertRaisesRegex(ProfileLookupError, "状态字段"):
-            profile_state_from_response({"status_code": 0, "user": {"nickname": "主播"}})
-        with self.assertRaisesRegex(ProfileLookupError, "精度"):
-            profile_state_from_response({
-                "status_code": 0,
-                "user": {"room_data": {"status": 2, "owner": {"web_rid": 9007199254740992}}},
-            })
-
 
 if __name__ == "__main__":
     unittest.main()

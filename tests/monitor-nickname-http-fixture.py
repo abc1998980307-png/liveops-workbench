@@ -19,9 +19,6 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "127.0.0.1"
-DASHBOARD_PORT = 28765
-RECORDER_PORT = 28766
-RECORDER_URL = f"http://{HOST}:{RECORDER_PORT}"
 PROFILE = "Synthetic_Profile_001"
 CANDIDATE = "Synthetic_Profile_002"
 ROOM = "https://live.douyin.com/000000000000001"
@@ -32,11 +29,9 @@ def profile_url(key):
     return f"https://www.douyin.com/user/{key}"
 
 
-def lookup(nickname, room_url=None):
-    room = {"status": 4}
-    if room_url:
-        room = {"status": 2, "owner": {"web_rid": room_url.rsplit("/", 1)[1]}}
-    return {"rawJson": json.dumps({"status_code": 0, "user": {"nickname": nickname, "room_data": room}})}
+def visible_result(nickname, room_url=None):
+    return {"nickname": nickname, "status": "live" if room_url else "unknown", "roomUrl": room_url,
+            "roomOwnerVerified": bool(room_url), "reason": "room_verified" if room_url else "live_unconfirmed"}
 
 
 class RecorderFixture(BaseHTTPRequestHandler):
@@ -58,9 +53,12 @@ class RecorderFixture(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.dispatch(body)
 
+    def do_DELETE(self):
+        self.dispatch()
+
     def dispatch(self, body=None):
         state = self.server.fixture
-        if self.command == "POST" or self.path.endswith(("/start", "/stop")):
+        if self.command in ("POST", "DELETE") or self.path.endswith(("/start", "/stop")):
             state["mutations"].append((self.command, self.path, body))
         if not state["connected"]:
             self.reply({"error": "fixture recorder disconnected"}, 503)
@@ -102,10 +100,14 @@ class MonitorNicknameHTTPFixture(unittest.TestCase):
         context = ExitStack()
         cls.addClassCleanup(context.close)
         data = Path(context.enter_context(tempfile.TemporaryDirectory(prefix=".monitor-fixture-", dir=ROOT)))
+        recorder = context.enter_context(ThreadingHTTPServer((HOST, 0), RecorderFixture))
+        recorder_port = recorder.server_address[1]
+        recorder_url = f"http://{HOST}:{recorder_port}"
         context.enter_context(mock.patch.dict(os.environ, {
             "LIVEOPS_DATA_ROOT": str(data), "LIVEOPS_RPA_DATA": str(data / "rpa"),
-            "LIVEOPS_PORT": str(DASHBOARD_PORT), "LIVEOPS_BGO_URL": RECORDER_URL,
-            "LIVEOPS_HOT_API_URL": RECORDER_URL,
+            "LIVEOPS_PORT": "0", "LIVEOPS_BGO_URL": recorder_url,
+            "LIVEOPS_HOT_API_URL": recorder_url,
+            "LIVEOPS_PROFILE_AUTO_READ": "", "LIVEOPS_PROFILE_RECORDER_SYNC": "",
         }))
         context.enter_context(mock.patch.object(sys, "path", [str(ROOT), *sys.path]))
         import server
@@ -117,7 +119,7 @@ class MonitorNicknameHTTPFixture(unittest.TestCase):
         def fixture_urlopen(request, *args, **kwargs):
             url = request.full_url if isinstance(request, urllib.request.Request) else request
             target = urllib.parse.urlsplit(url)
-            if (target.scheme, target.netloc) != ("http", f"{HOST}:{RECORDER_PORT}"):
+            if (target.scheme, target.netloc) != ("http", f"{HOST}:{recorder_port}"):
                 raise AssertionError("unexpected outbound fixture request")
             return opener.open(request, *args, **kwargs)
 
@@ -125,24 +127,33 @@ class MonitorNicknameHTTPFixture(unittest.TestCase):
         context.enter_context(mock.patch.object(urllib.request, "build_opener",
                                                 side_effect=AssertionError("unexpected outbound fixture opener")))
         context.enter_context(mock.patch.object(server.RECORDER, "start", side_effect=AssertionError("unexpected recorder start")))
-        cls.collector = context.enter_context(mock.patch.object(server, "COLLECTOR"))
-        # Binding both listeners before sending requests checks port availability and prevents reuse of an existing service.
-        recorder = context.enter_context(ThreadingHTTPServer((HOST, RECORDER_PORT), RecorderFixture))
-        dashboard = context.enter_context(server.LocalHTTPServer((HOST, DASHBOARD_PORT), server.Handler))
+        context.enter_context(mock.patch.object(server.COLLECTOR, "call", side_effect=AssertionError("unexpected collector call")))
+        cls.resolver = context.enter_context(mock.patch.object(server, "resolve_profile_state"))
+        # The OS assigns open loopback ports; no fixture can use an existing listener.
+        dashboard = context.enter_context(server.LocalHTTPServer((HOST, 0), server.Handler))
+        cls.dashboard_port = dashboard.server_address[1]
+        context.enter_context(mock.patch.object(server, "PORT", cls.dashboard_port))
         cls.recorder = context.enter_context(running(recorder))
         context.enter_context(running(dashboard))
 
     def setUp(self):
         self.app.ACCOUNT_FILE.unlink(missing_ok=True)
         self.app.PROFILE_MONITOR_WAKE.clear()
-        self.collector.reset_mock(side_effect=True, return_value=True)
+        self.resolver.reset_mock(side_effect=True, return_value=True)
         self.recorder.fixture = {"connected": False, "rooms": [], "mutations": []}
 
+    def enable_simulated_monitoring(self):
+        auto_read = mock.patch.object(self.app, "PROFILE_AUTO_READ_ENABLED", True)
+        recorder_sync = mock.patch.object(self.app, "PROFILE_RECORDER_SYNC_ENABLED", True)
+        for patch in (auto_read, recorder_sync):
+            patch.start()
+            self.addCleanup(patch.stop)
+
     def request(self, method, path, payload=None):
-        headers = {"Origin": f"http://{HOST}:{DASHBOARD_PORT}"}
+        headers = {"Origin": f"http://{HOST}:{self.dashboard_port}"}
         if payload is not None:
             headers["Content-Type"] = "application/json"
-        connection = http.client.HTTPConnection(HOST, DASHBOARD_PORT, timeout=5)
+        connection = http.client.HTTPConnection(HOST, self.dashboard_port, timeout=5)
         try:
             connection.request(method, path, None if payload is None else json.dumps(payload), headers)
             response = connection.getresponse()
@@ -160,7 +171,28 @@ class MonitorNicknameHTTPFixture(unittest.TestCase):
         now = datetime.fromisoformat(next_due).timestamp() + 1 if next_due else time.time() + 1
         self.app.profile_monitor_tick(now=now)
 
-    def test_profile_nickname_detects_live_offline_then_registers_once_connected(self):
+    def test_default_neither_polls_previously_enabled_account_nor_mutates_recorder(self):
+        self.app.write_accounts([{
+            "id": "fixture-enabled", "name": "", "profileUrl": profile_url(PROFILE), "secUserId": PROFILE,
+            "type": "own", "roomUrl": ROOM, "monitoring": True, "profileSyncedRoomUrl": ROOM,
+        }])
+        self.recorder.fixture["connected"] = True
+        self.recorder.fixture["rooms"] = [{"id": 1, "live_url": ROOM, "listening": True}]
+        self.resolver.return_value = visible_result("Fixture Nickname", ROOM)
+        self.tick()
+        self.resolver.assert_not_called()
+        self.assertEqual(self.recorder.fixture["mutations"], [])
+        status, _ = self.request("POST", "/api/accounts/fixture-enabled/monitor", {"enabled": True})
+        self.assertEqual(status, 409)
+        self.resolver.assert_not_called()
+        self.assertEqual(self.recorder.fixture["mutations"], [])
+        status, _ = self.request("DELETE", "/api/accounts/fixture-enabled")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.app.read_accounts(), [])
+        self.assertEqual(self.recorder.fixture["mutations"], [])
+
+    def test_profile_nickname_is_read_while_live_is_unknown_then_registers_verified_room(self):
+        self.enable_simulated_monitoring()
         profile = {"profileUrl": profile_url(PROFILE), "type": "own"}
         status, added = self.request("POST", "/api/accounts", profile)
         self.assertEqual(status, 201)
@@ -176,38 +208,40 @@ class MonitorNicknameHTTPFixture(unittest.TestCase):
         status, existing = self.request("POST", "/api/accounts", duplicate)
         self.assertEqual((status, existing["existingAccountId"]), (409, account_id))
         self.tick()
-        self.collector.call.assert_not_called()
+        self.resolver.assert_not_called()
         self.assertFalse(self.snapshot(account_id)["monitoring"])
 
-        self.collector.call.side_effect = RuntimeError("fixture lookup unavailable")
+        self.resolver.return_value = {**visible_result(None), "reason": "page_unavailable"}
         status, enabled = self.request("POST", f"/api/accounts/{account_id}/monitor", {"enabled": True})
         self.assertEqual(status, 200)
         self.assertTrue(enabled["ok"])
         self.assertTrue(self.app.PROFILE_MONITOR_WAKE.is_set())
         self.assertTrue(self.snapshot(account_id)["monitoring"])
         self.tick()
-        self.collector.call.assert_called_once_with("profile.lookup", {"secUserId": PROFILE}, timeout=45)
+        self.resolver.assert_called_once_with(PROFILE)
         failed = self.snapshot(account_id)
         self.assertEqual(failed["name"], "")
-        self.assertEqual(failed["nicknameStatus"], "error")
-        self.assertIn("fixture lookup unavailable", failed["nicknameReason"])
+        self.assertEqual(failed["profileStatus"], "unknown")
+        self.assertEqual(failed["profileReason"], "page_unavailable")
+        self.assertNotEqual(failed["nicknameStatus"], "read")
         self.assertEqual(self.recorder.fixture["mutations"], [])
 
-        self.collector.call.side_effect = None
-        self.collector.call.return_value = lookup("Fixture Nickname")
+        self.resolver.return_value = visible_result("Fixture Nickname")
         self.tick(failed["profileNextCheckAt"])
-        offline = self.snapshot(account_id)
-        self.assertEqual(offline["name"], "Fixture Nickname")
-        self.assertEqual(offline["profileNickname"], "Fixture Nickname")
-        self.assertEqual(offline["nicknameStatus"], "read")
-        self.assertEqual(offline["profileStatus"], "offline")
-        self.assertEqual(offline["state"], "offline")
+        unknown = self.snapshot(account_id)
+        self.assertEqual(unknown["name"], "Fixture Nickname")
+        self.assertEqual(unknown["profileNickname"], "Fixture Nickname")
+        self.assertEqual(unknown["nicknameStatus"], "read")
+        self.assertEqual(unknown["profileStatus"], "unknown")
+        self.assertEqual(unknown["profileReason"], "live_unconfirmed")
+        self.assertNotEqual(unknown["state"], "offline")
 
-        self.collector.call.return_value = lookup("Fixture Nickname", ROOM)
-        self.tick(offline["profileNextCheckAt"])
+        self.resolver.return_value = visible_result("Fixture Nickname", ROOM)
+        self.tick(unknown["profileNextCheckAt"])
         live = self.snapshot(account_id)
         self.assertEqual(live["profileStatus"], "live")
         self.assertEqual(live["state"], "live")
+        self.assertEqual(live["profileReason"], "room_verified")
         self.assertEqual(live["roomUrl"], ROOM)
         self.assertFalse(live["recording"])
         self.assertEqual(self.recorder.fixture["mutations"], [])
@@ -228,6 +262,7 @@ class MonitorNicknameHTTPFixture(unittest.TestCase):
         ])
 
     def test_candidate_preserves_custom_display_and_starts_existing_room_after_connecting(self):
+        self.enable_simulated_monitoring()
         status, added = self.request("POST", "/api/accounts", {
             "name": "Fixture Display", "handle": f"Fixture share {profile_url(CANDIDATE)}", "type": "competitor",
         })
@@ -239,7 +274,7 @@ class MonitorNicknameHTTPFixture(unittest.TestCase):
         self.assertEqual(candidate["nicknameStatus"], "pending")
         self.assertTrue(candidate["nicknameReason"])
 
-        self.collector.call.return_value = lookup("", PAUSED_ROOM)
+        self.resolver.return_value = visible_result(None, PAUSED_ROOM)
         status, _ = self.request("POST", f"/api/accounts/{account_id}/monitor", {"enabled": True})
         self.assertEqual(status, 200)
         self.tick()
@@ -252,7 +287,7 @@ class MonitorNicknameHTTPFixture(unittest.TestCase):
 
         self.recorder.fixture["rooms"] = [{"id": 42, "live_url": PAUSED_ROOM, "listening": False, "status": True}]
         self.recorder.fixture["connected"] = True
-        self.collector.call.return_value = lookup("Fixture Platform Name", PAUSED_ROOM)
+        self.resolver.return_value = visible_result("Fixture Platform Name", PAUSED_ROOM)
         self.tick(live["profileNextCheckAt"])
         synchronized = self.snapshot(account_id, connected=True)
         self.assertEqual(synchronized["name"], "Fixture Display")
@@ -261,6 +296,7 @@ class MonitorNicknameHTTPFixture(unittest.TestCase):
         self.assertEqual(self.recorder.fixture["mutations"], [("GET", "/api/lives/42/start", None)])
 
     def test_candidate_resolution_failure_has_a_persisted_reason_and_does_not_start(self):
+        self.enable_simulated_monitoring()
         candidate = "https://v.douyin.com/SyntheticFixture/"
         self.app.write_accounts([{
             "id": "fixture-unparsed", "name": candidate, "handle": candidate,
@@ -273,9 +309,10 @@ class MonitorNicknameHTTPFixture(unittest.TestCase):
         failed = self.snapshot("fixture-unparsed")
         self.assertEqual(failed["name"], "")
         self.assertEqual(failed["nicknameStatus"], "error")
-        self.assertEqual(failed["nicknameReason"], "fixture link could not be resolved")
+        self.assertEqual(failed["profileLinkError"], "invalid_link")
+        self.assertNotIn("fixture link could not be resolved", failed["nicknameReason"])
         self.assertFalse(failed["monitoring"])
-        self.collector.call.assert_not_called()
+        self.resolver.assert_not_called()
         self.assertEqual(self.recorder.fixture["mutations"], [])
 
 

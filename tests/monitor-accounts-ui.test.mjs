@@ -96,6 +96,22 @@ test('a direct room without a recorder and an account without a detection link e
   assert.deepEqual(calls, [['GET', '/api/accounts']]);
 });
 
+test('an unknown profile is never displayed or exported as offline and default controls cannot enable reading', async () => {
+  const {get, calls, run} = monitorPage(() => [200, {connected: true, accounts: [{
+    ...savedAccount, state: 'unknown', profileStatus: 'unknown', room: '主页无法确认开播状态',
+    profileAutoReadEnabled: false,
+  }]}]);
+  get('stateFilter').value = 'unknown';
+  await run('refreshAccounts()');
+  assert.match(get('accountRows').innerHTML, /状态待确认/);
+  assert.match(get('detailPanel').innerHTML, /<strong>状态待确认<\/strong>/);
+  assert.doesNotMatch(get('accountRows').innerHTML + get('detailPanel').innerHTML, /未开播/);
+  assert.match(get('detailPanel').innerHTML, /id="toggleMonitor" disabled.*主页自动读取已关闭/s);
+  await get('toggleMonitor').click();
+  assert.deepEqual(calls, [['GET', '/api/accounts']]);
+  assert.equal(run('let csv; downloadCsv = (_name, rows) => { csv = rows; }; exportAccounts(); csv[1][3]'), '状态待确认');
+});
+
 test('adding a homepage without a display name leaves it paused and shows the nickname placeholder and reason', async () => {
   const {get, calls} = monitorPage((method, path, body) => {
     assert.equal(path, '/api/accounts');

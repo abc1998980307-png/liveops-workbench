@@ -1,130 +1,123 @@
-import json
+import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server
+import visible_profile
 
 
-PROFILE_ID = "MS4wLjABAAAA1234567890"
+PROFILE_ID = "Synthetic_Profile_001"
 PROFILE_URL = f"https://www.douyin.com/user/{PROFILE_ID}"
+ROOM = "https://live.douyin.com/000000000000001"
+NOW = 1_800_000_000
+LIVE = {"status": "live", "reason": "room_verified", "nickname": "Fixture Nickname",
+        "roomUrl": ROOM, "roomOwnerVerified": True}
 
 
 class ProfileMonitorTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        self.account_file = Path(self.directory.name) / "accounts.json"
-        self.patch_file = mock.patch.object(server, "ACCOUNT_FILE", self.account_file)
-        self.patch_file.start()
-        self.addCleanup(self.patch_file.stop)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        directory = stack.enter_context(tempfile.TemporaryDirectory())
+        stack.enter_context(mock.patch.object(server, "ACCOUNT_FILE", Path(directory) / "accounts.json"))
+        stack.enter_context(mock.patch.object(server, "PROFILE_AUTO_READ_ENABLED", True))
+        stack.enter_context(mock.patch.object(server, "PROFILE_RECORDER_SYNC_ENABLED", False))
+        self.recorder = stack.enter_context(mock.patch.object(server, "service_request", return_value=[]))
+        self.resolver = stack.enter_context(mock.patch.object(server, "resolve_profile_state", return_value=LIVE))
         server.write_accounts([{
-            "id": "profile-account",
-            "name": PROFILE_ID,
-            "handle": PROFILE_ID,
-            "type": "competitor",
-            "profileUrl": PROFILE_URL,
-            "secUserId": PROFILE_ID,
-            "roomUrl": "",
-            "retiredRoomUrls": [],
-            "monitoring": True,
-            "profileStatus": "checking",
-            "profileError": None,
-            "profileNextCheckAt": None,
+            "id": "fixture-account", "name": PROFILE_ID, "handle": PROFILE_ID,
+            "profileUrl": PROFILE_URL, "secUserId": PROFILE_ID, "monitoring": True,
         }])
 
-    def test_profile_lookup_uses_isolated_collector_and_preserves_raw_json_ids(self):
-        body = {
-            "status_code": 0,
-            "user": {"nickname": "主播", "room_data": {"status": 2, "owner": {"web_rid": "1234567890123456789"}}},
-        }
-        with mock.patch.object(server.COLLECTOR, "call", return_value={"rawJson": json.dumps(body)}) as call:
-            result = server.resolve_profile_state(PROFILE_ID)
-        self.assertEqual(result["roomUrl"], "https://live.douyin.com/1234567890123456789")
-        call.assert_called_once_with("profile.lookup", {"secUserId": PROFILE_ID}, timeout=45)
+    def tick(self, **fields):
+        server.profile_monitor_tick(now=NOW, **fields)
+        return server.read_accounts()[0]
 
-    def test_profile_lookup_errors_are_reported_as_detection_errors(self):
-        with mock.patch.object(server.COLLECTOR, "call", side_effect=RuntimeError("抖音主页请求超时")):
-            with self.assertRaisesRegex(server.ProfileLookupError, "超时"):
-                server.resolve_profile_state(PROFILE_ID)
+    def test_reading_without_recorder_flag_never_contacts_recorder(self):
+        saved = self.tick()
+        self.assertEqual(saved["profileStatus"], "live")
+        self.assertEqual(saved["roomUrl"], ROOM)
+        self.assertEqual(saved["name"], "Fixture Nickname")
+        self.assertEqual(saved["profileLastCheck"], "2027-01-15T08:00:00+00:00")
+        self.recorder.assert_not_called()
 
-    def request_stub(self, rooms):
-        calls = []
+    def test_recorder_flag_alone_cannot_start_either_workflow(self):
+        with mock.patch.object(server, "PROFILE_AUTO_READ_ENABLED", False), \
+             mock.patch.object(server, "PROFILE_RECORDER_SYNC_ENABLED", True):
+            self.tick()
+        self.resolver.assert_not_called()
+        self.recorder.assert_not_called()
 
-        def request(base_url, method="GET", path="/", payload=None, timeout=8):
-            calls.append({"method": method, "path": path, "payload": payload})
-            if method == "GET" and path == "/api/lives":
-                return list(rooms)
-            return {"ok": True}
+    def test_live_marker_with_unverified_room_never_contacts_recorder(self):
+        self.resolver.return_value = {**LIVE, "reason": "live_marker"}
+        with mock.patch.object(server, "PROFILE_RECORDER_SYNC_ENABLED", True):
+            saved = self.tick()
+        self.assertEqual(saved["profileStatus"], "live")
+        self.assertFalse(saved.get("roomUrl"))
+        self.recorder.assert_not_called()
 
-        return calls, request
+    def test_missing_status_does_not_retire_previous_room(self):
+        self.resolver.return_value = {**LIVE, "status": "unknown", "reason": "live_unconfirmed"}
+        server.write_accounts([{**server.read_accounts()[0], "roomUrl": ROOM, "profileSyncedRoomUrl": ROOM}])
+        with mock.patch.object(server, "PROFILE_RECORDER_SYNC_ENABLED", True):
+            saved = self.tick()
+        self.assertEqual(saved["profileStatus"], "unknown")
+        self.assertEqual(saved["profileNickname"], "Fixture Nickname")
+        self.recorder.assert_not_called()
 
-    def test_live_profile_registers_room_once_and_saves_nickname(self):
-        calls, request = self.request_stub([])
-        live = {"status": "live", "nickname": "主播", "roomUrl": "https://live.douyin.com/1234567890"}
-        with mock.patch.object(server, "service_request", side_effect=request):
-            server.profile_monitor_tick(now=1_800_000_000, resolver=lambda sec_user_id: live)
-        account = server.read_accounts()[0]
-        adds = [call for call in calls if call["method"] == "POST" and call["path"] == "/api/lives"]
-        self.assertEqual(len(adds), 1)
-        self.assertEqual(adds[0]["payload"], [{"url": live["roomUrl"], "listen": True}])
-        self.assertEqual(account["profileStatus"], "live")
-        self.assertEqual(account["roomUrl"], live["roomUrl"])
-        self.assertEqual(account["name"], "主播")
-        self.assertEqual(account["profileLastCheck"], "2027-01-15T08:00:00+00:00")
+    def test_verified_new_room_retires_idle_previously_synchronized_room(self):
+        previous = "https://live.douyin.com/000000000000002"
+        server.write_accounts([{**server.read_accounts()[0], "roomUrl": previous, "profileSyncedRoomUrl": previous}])
+        self.recorder.return_value = [{"id": 1, "live_url": previous, "listening": True}]
+        with mock.patch.object(server, "PROFILE_RECORDER_SYNC_ENABLED", True):
+            saved = self.tick()
+        self.assertEqual(saved["profileSyncedRoomUrl"], ROOM)
+        self.assertEqual(saved["retiredRoomUrls"], [previous])
+        self.recorder.assert_any_call(server.BGO, path="/api/lives/1/stop", timeout=10)
 
-    def test_existing_active_room_is_not_registered_twice(self):
-        room_url = "https://live.douyin.com/1234567890"
-        rooms = [{"id": 17, "live_url": room_url, "listening": True, "status": True, "recording": False}]
-        calls, request = self.request_stub(rooms)
-        result = {"status": "live", "nickname": "", "roomUrl": room_url}
-        with mock.patch.object(server, "service_request", side_effect=request):
-            server.profile_monitor_tick(now=1_800_000_000, resolver=lambda _sec: result)
-        self.assertFalse(any(call["method"] == "POST" for call in calls))
-        self.assertEqual(server.read_accounts()[0]["roomUrl"], room_url)
-
-    def test_new_room_retires_idle_previous_room(self):
-        old_url = "https://live.douyin.com/1111111111"
-        server.write_accounts([{**server.read_accounts()[0], "roomUrl": old_url}])
-        rooms = [{"id": 3, "live_url": old_url, "listening": True, "status": False, "recording": False}]
-        calls, request = self.request_stub(rooms)
-        new_url = "https://live.douyin.com/2222222222"
-        result = {"status": "live", "nickname": "主播", "roomUrl": new_url}
-        with mock.patch.object(server, "service_request", side_effect=request):
-            server.profile_monitor_tick(now=1_800_000_000, resolver=lambda _sec: result)
-        account = server.read_accounts()[0]
-        self.assertEqual(account["roomUrl"], new_url)
-        self.assertEqual(account["retiredRoomUrls"], [old_url])
-        self.assertIn({"method": "GET", "path": "/api/lives/3/stop", "payload": None}, calls)
-
-    def test_offline_profile_waits_without_adding_room(self):
-        calls, request = self.request_stub([])
-        result = {"status": "offline", "nickname": "主播", "roomUrl": None}
-        with mock.patch.object(server, "service_request", side_effect=request):
-            server.profile_monitor_tick(now=1_800_000_000, resolver=lambda _sec: result)
-        account = server.read_accounts()[0]
-        self.assertEqual(account["profileStatus"], "offline")
-        self.assertIsNone(account["roomUrl"] or None)
-        self.assertFalse(any(call["method"] == "POST" for call in calls))
-
-    def test_lookup_error_is_visible_and_retries_after_two_intervals(self):
-        def fail(_sec):
-            raise server.ProfileLookupError("抖音限制了主页查询")
-
-        server.profile_monitor_tick(now=1_800_000_000, resolver=fail)
-        account = server.read_accounts()[0]
-        self.assertEqual(account["profileStatus"], "error")
-        self.assertEqual(account["profileError"], "抖音限制了主页查询")
-        self.assertEqual(account["profileNextCheckAt"], "2027-01-15T08:02:00+00:00")
-
-    def test_not_due_accounts_are_not_polled(self):
+    def test_not_due_account_is_not_polled(self):
         server.write_accounts([{**server.read_accounts()[0], "profileNextCheckAt": "2035-01-01T00:00:00+00:00"}])
-        resolver = mock.Mock()
-        server.profile_monitor_tick(now=1_800_000_000, resolver=resolver)
-        resolver.assert_not_called()
+        self.tick()
+        self.resolver.assert_not_called()
+
+    def test_pause_resume_or_rebind_during_read_discards_stale_result(self):
+        for changes in ({"monitoring": False}, {"profileRevision": "fixture-new-revision"},
+                        {"secUserId": "Synthetic_Profile_002"}):
+            with self.subTest(changes=changes):
+                def rebind(_sec):
+                    server.write_accounts([{**server.read_accounts()[0], **changes}])
+                    return LIVE
+
+                account = server.read_accounts()[0]
+                with mock.patch.object(server, "PROFILE_RECORDER_SYNC_ENABLED", True):
+                    saved = self.tick(resolver=rebind)
+                self.assertNotIn("profileLastCheck", saved)
+                self.recorder.assert_not_called()
+                server.write_accounts([account])
+
+    def test_lookup_failure_retains_only_reason_and_later_retry(self):
+        self.resolver.side_effect = RuntimeError("FIXTURE_PRIVATE_BROWSER_ERROR")
+        saved = self.tick()
+        self.assertEqual(saved["profileStatus"], "unknown")
+        self.assertEqual(saved["profileReason"], "read_failed")
+        self.assertNotIn("FIXTURE_PRIVATE_BROWSER_ERROR", server.ACCOUNT_FILE.read_text())
+        self.assertEqual(saved["profileNextCheckAt"], "2027-01-15T08:02:00+00:00")
+
+    def test_bridge_passes_identifier_outside_command_line_and_discards_failed_output(self):
+        with mock.patch.object(visible_profile, "discover_node", return_value="fixture-node"), \
+             mock.patch.object(visible_profile, "discover_playwright", return_value="fixture-module"), \
+             mock.patch.object(visible_profile.subprocess, "run", side_effect=subprocess.TimeoutExpired([], 45)) as run:
+            result = visible_profile.resolve_profile_state(PROFILE_ID)
+        self.assertEqual((result["status"], result["reason"]), ("unknown", "read_failed"))
+        args, kwargs = run.call_args
+        self.assertNotIn(PROFILE_ID, args[0])
+        self.assertEqual(kwargs["input"], PROFILE_ID + "\n")
+        self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

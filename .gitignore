@@ -18,6 +18,7 @@
 !/qianchuan_account.py
 !/qianchuan_credentials.py
 !/douyin_profile.py
+!/visible_profile.py
 !/start_dashboard.py
 !/rpa_bridge.py
 !/runtime_config.py

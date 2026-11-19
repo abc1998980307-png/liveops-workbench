@@ -1,6 +1,5 @@
-"""Resolve a Douyin profile URL to its current public live-room state."""
+"""Normalize a Douyin profile link supplied for manual account binding."""
 
-import json
 import re
 import urllib.error
 import urllib.parse
@@ -11,7 +10,6 @@ PROFILE_HOSTS = {"www.douyin.com", "douyin.com", "www.iesdouyin.com", "iesdouyin
 SHORT_LINK_HOSTS = {"v.douyin.com"}
 REDIRECT_HOSTS = PROFILE_HOSTS | SHORT_LINK_HOSTS
 PROFILE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{10,200}$")
-LIVE_ID_RE = re.compile(r"^\d{1,30}$")
 URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -87,53 +85,3 @@ def normalize_profile_link(value, opener=None):
         sec_user_id = _profile_id_from_url(final_url)
     canonical = "https://www.douyin.com/user/" + urllib.parse.quote(sec_user_id, safe="")
     return {"secUserId": sec_user_id, "profileUrl": canonical}
-
-
-def profile_state_from_response(body):
-    if not isinstance(body, dict):
-        raise ProfileLookupError("抖音主页接口返回格式异常")
-    code = body.get("status_code")
-    if code not in (None, 0, "0"):
-        message = str(body.get("status_msg") or "").strip()
-        if code == 2 or str(code) == "2":
-            raise ProfileLookupError("抖音没有返回这个用户，请检查主页链接")
-        raise ProfileLookupError(("抖音主页接口暂不可用：" + message)[:180])
-    user = body.get("user")
-    if not isinstance(user, dict) or not user:
-        raise ProfileLookupError("抖音没有返回用户资料，请稍后重试")
-
-    nickname = user.get("nickname")
-    nickname = nickname.strip()[:100] if isinstance(nickname, str) else ""
-    if "room_data" not in user:
-        raise ProfileLookupError("抖音没有返回主页直播状态字段")
-    room_data = user.get("room_data")
-    if isinstance(room_data, str):
-        if not room_data.strip():
-            return {"status": "offline", "nickname": nickname, "roomUrl": None}
-        else:
-            try:
-                room_data = json.loads(room_data)
-            except ValueError as error:
-                raise ProfileLookupError("抖音主页直播状态格式已变化") from error
-    if room_data is None:
-        raise ProfileLookupError("抖音主页直播状态为空")
-    if not isinstance(room_data, dict):
-        raise ProfileLookupError("抖音主页直播状态格式已变化")
-
-    status = room_data.get("status")
-    if status in (2, "2"):
-        owner = room_data.get("owner") if isinstance(room_data.get("owner"), dict) else {}
-        web_rid = owner.get("web_rid") or room_data.get("web_rid") or user.get("web_rid_str") or user.get("web_rid")
-        if (isinstance(web_rid, int) and not isinstance(web_rid, bool)
-                and not (-9007199254740991 <= web_rid <= 9007199254740991)):
-            raise ProfileLookupError("抖音返回的直播间 ID 精度不可靠")
-        if web_rid is None or not LIVE_ID_RE.fullmatch(str(web_rid)):
-            raise ProfileLookupError("检测到正在直播，但抖音没有返回可用的直播间 ID")
-        return {
-            "status": "live",
-            "nickname": nickname,
-            "roomUrl": "https://live.douyin.com/" + str(web_rid),
-        }
-    if status in (0, 4, "0", "4"):
-        return {"status": "offline", "nickname": nickname, "roomUrl": None}
-    raise ProfileLookupError("无法确认抖音主页当前直播状态")

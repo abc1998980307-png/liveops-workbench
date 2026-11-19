@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { HOME, ORIGIN, CollectError, taskUrl, validateResponse } from './model.mjs';
-import { profilePayloadFromPage, extractProfileCandidates } from './douyin-profile.mjs';
 import { qianchuanCumulativePageValue, qianchuanPageSignal } from './qianchuan-page.mjs';
 import { browserExecutable } from './platform.mjs';
 
@@ -81,7 +80,7 @@ async function isAccountSelectionPage(page) {
 }
 
 export class BrowserEngine {
-  constructor(root, onClosed) { this.root = root; this.onClosed = onClosed; this.sessions = new Map(); this.launches = new Map(); this.profileSession = null; this.profileLaunch = null; this.profileQueue = Promise.resolve(); this.qianchuanQueue = Promise.resolve(); this.lastQianchuanSuccessAt = null; this.stopping = false; }
+  constructor(root, onClosed) { this.root = root; this.onClosed = onClosed; this.sessions = new Map(); this.launches = new Map(); this.qianchuanQueue = Promise.resolve(); this.lastQianchuanSuccessAt = null; this.stopping = false; }
   async session(id, { existingOnly = false } = {}) {
     let session = this.sessions.get(id);
     if (!session) {
@@ -415,90 +414,11 @@ export class BrowserEngine {
     if (!response.status) throw new CollectError(response.message, 'network');
     return validateResponse(response);
   }
-  async lookupProfile(secUserId) {
-    if (!/^[A-Za-z0-9_-]{10,200}$/.test(String(secUserId))) throw new CollectError('抖音主页 ID 无效。');
-    const request = this.profileQueue.then(() => this.readProfile(secUserId));
-    this.profileQueue = request.catch(() => {});
-    return request;
-  }
-  async openProfileReader() {
-    if (this.profileSession?.browser.isConnected()) return this.profileSession;
-    if (!this.profileLaunch) {
-      this.profileLaunch = (async () => {
-        const modulePath = process.env.LIVEOPS_PLAYWRIGHT_MODULE;
-        if (!modulePath || !fs.existsSync(modulePath)) throw new CollectError('浏览器采集组件未安装，请运行本地启动脚本。');
-        const { chromium } = await import(pathToFileURL(modulePath).href);
-        const executablePath = browserExecutable();
-        if (!executablePath || !fs.existsSync(executablePath))
-          throw new CollectError('未找到 Chrome 或 Edge，请安装浏览器或设置 LIVEOPS_CHROME。');
-        const browser = await chromium.launch({
-          executablePath,
-          headless: true,
-          args: ['--no-first-run', '--no-default-browser-check'],
-        });
-        const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1280, height: 800 } });
-        const page = await context.newPage();
-        page.setDefaultNavigationTimeout(30000);
-        this.profileSession = { browser, context, page };
-        return this.profileSession;
-      })().finally(() => { this.profileLaunch = null; });
-    }
-    return this.profileLaunch;
-  }
-  async readProfile(secUserId) {
-    const { page } = await this.openProfileReader();
-    const profileUrl = `https://www.douyin.com/user/${encodeURIComponent(secUserId)}`;
-    try {
-      await page.goto(profileUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-      if (new URL(page.url()).origin !== 'https://www.douyin.com') throw new CollectError('抖音主页跳转到了非抖音页面，已停止检测。');
-      const response = await page.evaluate(async userId => {
-        const url = new URL('/aweme/v1/web/user/profile/other/', window.location.origin);
-        url.searchParams.set('device_platform', 'webapp');
-        url.searchParams.set('aid', '6383');
-        url.searchParams.set('sec_user_id', userId);
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 12000);
-        try {
-          const res = await fetch(url.href, { credentials: 'include', signal: controller.signal, headers: { Accept: 'application/json, text/plain, */*' } });
-          const rawText = await res.text();
-          return { status: res.status, rawText: rawText.length <= 2 * 1024 * 1024 ? rawText : null, tooLarge: rawText.length > 2 * 1024 * 1024 };
-        } catch (error) {
-          return { status: 0, message: error.name === 'AbortError' ? '抖音主页请求超时。' : '抖音主页请求失败，请检查网络。' };
-        } finally { clearTimeout(timer); }
-      }, secUserId);
-      if ([401, 403].includes(response.status)) throw new CollectError('抖音限制了主页查询，请稍后重试。');
-      if (response.status === 429) throw new CollectError('抖音主页查询触发限流，请稍后重试。');
-      if (response.tooLarge) throw new CollectError('抖音主页响应过大，已停止处理。');
-      if (typeof response.rawText === 'string') {
-        try {
-          const parsed = JSON.parse(response.rawText);
-          if (response.status === 200 && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            const code = parsed.status_code ?? parsed.code;
-            const user = parsed.user;
-            if ((code != null && String(code) !== '0') || (user && Object.hasOwn(user, 'room_data') && user.room_data !== null)) {
-              return { rawJson: response.rawText };
-            }
-          }
-        } catch {}
-      }
-      const candidates = await page.evaluate(extractProfileCandidates);
-      const payload = profilePayloadFromPage(candidates, secUserId);
-      if (payload) return payload;
-      throw new CollectError(response.message || '无法从抖音主页确认直播状态。');
-    } catch (error) {
-      if (error instanceof CollectError) throw error;
-      const message = String(error.message || '抖音主页读取失败').replace(/https?:\/\/\S+/g, '抖音主页').slice(0, 180);
-      throw new CollectError(message);
-    }
-  }
   async close() {
     this.stopping = true;
     await this.qianchuanQueue;
     await Promise.allSettled([...this.launches.values()]);
     await Promise.allSettled([...this.sessions.values()].map(s => s.context.close()));
     this.sessions.clear();
-    if (this.profileLaunch) await Promise.allSettled([this.profileLaunch]);
-    if (this.profileSession) await this.profileSession.browser.close().catch(() => {});
-    this.profileSession = null;
   }
 }
