@@ -120,6 +120,31 @@ special_template_default:
         self.assertEqual(self.manager.start()["roomCount"], 0)
         self.assertEqual(self.runtime_value("live_rooms"), [])
 
+    def test_profile_rooms_restore_paused_until_a_fresh_check(self):
+        current, historical, shared, orphaned, legacy, inactive = (
+            f"https://live.douyin.com/{room_number:015}" for room_number in range(101, 107)
+        )
+        profile = {
+            "profileUrl": "https://www.douyin.com/user/SyntheticStartupProfile",
+            "roomUrl": current, "monitoring": True, "profileReason": "room_verified",
+            "profileManagedRoomUrls": [current, historical, shared, orphaned, inactive],
+            "profileSyncedRoomUrl": legacy,
+        }
+        account_file = self.root / "accounts.json"
+        direct = [{"roomUrl": shared, "monitoring": True}, {"roomUrl": inactive, "monitoring": False}]
+        self.manager._write(account_file, [profile, *direct])
+        # Include a legacy room that has not yet been captured by this version.
+        self.manager._capture_rooms([{"live_url": url, "listening": True}
+                                     for url in (current, historical, shared, orphaned, inactive)])
+        saved = self.manager._read(self.manager.rooms_file, [])
+        self.manager._write(self.manager.rooms_file, [*saved, {"url": legacy, "is_listening": True}])
+        profile["profileManagedRoomUrls"].remove(orphaned)
+        self.manager._write(account_file, [profile, *direct])
+        rooms = RecorderManager(self.root)._rooms_for_start({})
+        self.assertEqual({room["url"]: room["is_listening"] for room in rooms},
+                         {current: False, historical: False, shared: True, orphaned: False, legacy: False, inactive: False})
+        self.assertTrue(all("profile_restore_paused" not in room for room in rooms))
+
     def test_restart_preserves_monitoring_and_room_removal(self):
         self.save_accounts("https://live.douyin.com/123", "https://live.douyin.com/456")
         self.manager.start()

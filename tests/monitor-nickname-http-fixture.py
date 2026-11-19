@@ -261,7 +261,7 @@ class MonitorNicknameHTTPFixture(unittest.TestCase):
             ("POST", "/api/lives", [{"url": ROOM, "listen": True}]),
         ])
 
-    def test_candidate_preserves_custom_display_and_starts_existing_room_after_connecting(self):
+    def test_candidate_preserves_custom_display_and_leaves_unowned_room_paused_after_connecting(self):
         self.enable_simulated_monitoring()
         status, added = self.request("POST", "/api/accounts", {
             "name": "Fixture Display", "handle": f"Fixture share {profile_url(CANDIDATE)}", "type": "competitor",
@@ -293,7 +293,24 @@ class MonitorNicknameHTTPFixture(unittest.TestCase):
         self.assertEqual(synchronized["name"], "Fixture Display")
         self.assertEqual(synchronized["profileNickname"], "Fixture Platform Name")
         self.assertEqual(synchronized["nicknameStatus"], "read")
-        self.assertEqual(self.recorder.fixture["mutations"], [("GET", "/api/lives/42/start", None)])
+        self.assertEqual(self.recorder.fixture["mutations"], [])
+        self.assertFalse(self.recorder.fixture["rooms"][0]["listening"])
+
+    def test_profile_pause_and_delete_leave_legacy_possible_adoption_untouched(self):
+        self.enable_simulated_monitoring()
+        self.app.write_accounts([{
+            "id": "fixture-legacy", "name": "", "profileUrl": profile_url(PROFILE), "secUserId": PROFILE,
+            "type": "own", "roomUrl": ROOM, "monitoring": True, "profileSyncedRoomUrl": ROOM,
+            "profileReason": "room_verified",
+        }])
+        self.recorder.fixture["connected"] = True
+        self.recorder.fixture["rooms"] = [{"id": 42, "live_url": ROOM, "listening": True}]
+        status, _ = self.request("POST", "/api/accounts/fixture-legacy/monitor", {"enabled": False})
+        self.assertEqual(status, 200)
+        status, _ = self.request("DELETE", "/api/accounts/fixture-legacy")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.app.read_accounts(), [])
+        self.assertEqual(self.recorder.fixture["mutations"], [])
 
     def test_candidate_resolution_failure_has_a_persisted_reason_and_does_not_start(self):
         self.enable_simulated_monitoring()

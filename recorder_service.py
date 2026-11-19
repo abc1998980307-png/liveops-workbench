@@ -34,6 +34,23 @@ def _merge(base, updates):
     return result
 
 
+def profile_managed_room_urls(account):
+    urls = account.get("profileManagedRoomUrls")
+    if not isinstance(urls, list):
+        return []
+    return list(dict.fromkeys(url.strip().rstrip("/") for url in urls if isinstance(url, str) and url.strip()))
+
+
+def _profile_restore_urls(account):
+    urls = profile_managed_room_urls(account)
+    # Earlier builds could mark a manual room as synced. Guard its automatic
+    # restore, but never use this mark to authorize a recorder mutation.
+    legacy = account.get("profileSyncedRoomUrl")
+    if isinstance(legacy, str) and legacy.strip():
+        urls.append(legacy.strip().rstrip("/"))
+    return urls
+
+
 class RecorderManager:
     def __init__(self, data_root, base_url="http://127.0.0.1:18080"):
         self.root = Path(data_root)
@@ -160,12 +177,21 @@ class RecorderManager:
             return sock.connect_ex(("127.0.0.1", self.port)) == 0
 
     def _capture_rooms(self, rooms):
+        stored = self._read(self.rooms_file, [])
+        restore_paused = {room.get("url") for room in stored
+                          if isinstance(room, dict) and room.get("profile_restore_paused")}
+        for account in self._read(self.root / "accounts.json", []):
+            if isinstance(account, dict) and account.get("profileUrl"):
+                restore_paused.update(_profile_restore_urls(account))
         saved = []
         for room in rooms:
             url = str(room.get("live_url", "")).strip().rstrip("/")
             if url:
-                saved.append({"url": url, "is_listening": bool(room.get("listening")), "scheme": str(room.get("scheme", ""))})
-        if saved != self._read(self.rooms_file, []):
+                entry = {"url": url, "is_listening": bool(room.get("listening")), "scheme": str(room.get("scheme", ""))}
+                if url in restore_paused:
+                    entry["profile_restore_paused"] = True
+                saved.append(entry)
+        if saved != stored:
             self._write(self.rooms_file, saved)
         elif not self.rooms_file.exists():
             self._write(self.rooms_file, saved)
@@ -212,14 +238,25 @@ class RecorderManager:
                     url = str(room["url"]).rstrip("/")
                     rooms[url] = {"url": url, "is_listening": False, "scheme": ""}
         # The profile poller registers newly discovered rooms after connection.
+        profile_rooms = {url for url, room in rooms.items() if room.pop("profile_restore_paused", False)}
+        direct_rooms = set()
         for account in self._read(self.root / "accounts.json", []):
-            if not isinstance(account, dict) or account.get("profileUrl"):
+            if not isinstance(account, dict):
                 continue
             url = str(account.get("roomUrl", "")).strip().rstrip("/")
+            if account.get("profileUrl"):
+                profile_rooms.update(_profile_restore_urls(account))
+                continue
+            if account.get("monitoring") is True:
+                direct_rooms.add(url)
             if url and url not in rooms:
                 parsed = urllib.parse.urlsplit(url)
                 if parsed.scheme == "https" and parsed.hostname in {"live.douyin.com", "v.douyin.com"} and not parsed.username and not parsed.password:
                     rooms[url] = {"url": url, "is_listening": False, "scheme": ""}
+        # A prior live result does not authorize a new monitoring session.
+        for url in profile_rooms - direct_rooms:
+            if url in rooms:
+                rooms[url]["is_listening"] = False
         return list(rooms.values())
 
     def _write_runtime(self):

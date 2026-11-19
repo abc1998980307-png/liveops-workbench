@@ -1,6 +1,16 @@
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { PROFILE_ID_RE, PROFILE_ORIGIN, unknownVisibleProfile, visibleProfilePageSnapshot } from './douyin-visible-profile.mjs';
+import { PROFILE_ID_RE, PROFILE_ORIGIN, ROOM_ORIGIN, unknownVisibleProfile, visibleProfilePageSnapshot } from './douyin-visible-profile.mjs';
+
+const matchesTarget = (url, target) => url === target || url === `${target}/`;
+
+function isCanonicalRoomUrl(value) {
+  if (typeof value !== 'string') return false;
+  try {
+    const url = new URL(value);
+    return url.origin === ROOM_ORIGIN && /^\/\d{1,30}$/.test(url.pathname) && value === url.origin + url.pathname;
+  } catch { return false; }
+}
 
 // Two settled DOM samples reduce the chance of interpreting a partially rendered
 // profile. An absent marker is never evidence that an account is offline.
@@ -8,11 +18,15 @@ async function inspectPage(page, input, { authorizeNavigation, navigationTimeout
   const target = input.roomUrl || input.profileUrl;
   try {
     authorizeNavigation(target);
-    await page.goto(target, { waitUntil: 'domcontentloaded', timeout: navigationTimeoutMs });
+    const response = await page.goto(target, { waitUntil: 'domcontentloaded', timeout: navigationTimeoutMs });
+    const status = response?.status();
+    if ([401, 403, 429, 451].includes(status)) return { reason: 'access_restricted' };
+    if (!response || status >= 400) return { reason: 'page_unavailable' };
     const expiresAt = Date.now() + renderTimeoutMs;
     let previous;
     for (;;) {
       const before = page.url();
+      if (!matchesTarget(before, target)) return { reason: 'page_mismatch' };
       const snapshot = await page.evaluate(visibleProfilePageSnapshot, input);
       if (page.url() !== before) return { reason: 'page_mismatch' };
       if (['access_restricted', 'page_mismatch'].includes(snapshot.reason)) return snapshot;
@@ -47,6 +61,8 @@ export async function readVisibleProfile(page, expectedSecUserId, {
     nickname: profile.nickname || '',
   };
   if (!profile.roomUrl) return result;
+  // A value originating in a page snapshot is not itself authorization to visit it.
+  if (!isCanonicalRoomUrl(profile.roomUrl)) return { ...result, status: 'unknown', reason: 'page_mismatch' };
 
   const room = await inspectPage(page, {
     expectedSecUserId, profileUrl, roomUrl: profile.roomUrl, phase: 'room',
@@ -60,13 +76,16 @@ export async function readVisibleProfile(page, expectedSecUserId, {
   return profile.live ? result : { ...result, reason: room.reason };
 }
 
-async function guardDocumentNavigation(context, page) {
+export async function guardDocumentNavigation(context, page) {
   const session = await context.newCDPSession(page);
+  const { frameTree } = await session.send('Page.getFrameTree');
+  const mainFrameId = frameTree?.frame?.id;
+  if (!mainFrameId) throw new Error('Document navigation guard could not identify the main frame');
   let target = '';
   // Playwright's route handler only sees the first URL of a redirect chain.
   // Pause document requests before they leave Chromium, including redirects.
-  session.on('Fetch.requestPaused', ({ requestId, request: { url, method } }) => {
-    const allowed = target && method === 'GET' && (url === target || url === `${target}/`);
+  session.on('Fetch.requestPaused', ({ requestId, frameId, request: { url, method } }) => {
+    const allowed = target && frameId === mainFrameId && method === 'GET' && matchesTarget(url, target);
     const command = allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest';
     const params = allowed ? { requestId } : { requestId, errorReason: 'BlockedByClient' };
     void session.send(command, params).catch(() => {});
@@ -105,11 +124,20 @@ async function readId() {
   return input.trim();
 }
 
+export async function readVisibleProfileEntry({ env = process.env, read = readId, resolve = readIsolatedProfile } = {}) {
+  if (env.LIVEOPS_PROFILE_AUTO_READ !== '1') return unknownVisibleProfile('auto_read_disabled');
+  try {
+    return await resolve(await read());
+  } catch {
+    return unknownVisibleProfile('read_failed');
+  }
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   // Process output is reserved for the application result. No Playwright debug
   // trace, browser exception, or input is emitted as a diagnostic.
   delete process.env.DEBUG;
   delete process.env.PWDEBUG;
-  const result = await readId().then(readIsolatedProfile).catch(() => unknownVisibleProfile('read_failed'));
+  const result = await readVisibleProfileEntry();
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }

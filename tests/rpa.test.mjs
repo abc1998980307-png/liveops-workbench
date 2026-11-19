@@ -274,6 +274,12 @@ function setup(handler = task => structuredClone(responses[task])) {
   const a = store.create('测试'); store.save({ ...a, enabled: true });
   return { root, store, collector, id: a.id, cleanup: async () => { await collector.close(); fs.rmSync(root, { recursive: true }); } };
 }
+test('the collector rejects the removed profile lookup command', async () => {
+  const engine = { lookupProfile: () => assert.fail('removed reader must not be called') };
+  await assert.rejects(Collector.prototype.command.call({ engine }, 'profile.lookup', { secUserId: 'Synthetic_Profile_001' }),
+    { message: '不支持的操作' });
+});
+
 test('new accounts use hourly sampling and saved shorter intervals migrate on startup', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'liveops-rpa-interval-test-'));
   try {

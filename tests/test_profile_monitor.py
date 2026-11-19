@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import tempfile
@@ -72,13 +73,36 @@ class ProfileMonitorTests(unittest.TestCase):
 
     def test_verified_new_room_retires_idle_previously_synchronized_room(self):
         previous = "https://live.douyin.com/000000000000002"
+        server.write_accounts([{**server.read_accounts()[0], "roomUrl": previous, "profileManagedRoomUrls": [previous]}])
+        self.recorder.return_value = [{"id": 1, "live_url": previous, "listening": True}]
+        with mock.patch.object(server, "PROFILE_RECORDER_SYNC_ENABLED", True):
+            saved = self.tick()
+        self.assertEqual(saved["profileManagedRoomUrls"], [previous, ROOM])
+        self.assertEqual(saved["retiredRoomUrls"], [previous])
+        self.recorder.assert_any_call(server.BGO, path="/api/lives/1/stop", timeout=10)
+
+    def test_existing_recorder_room_stays_unowned_whether_paused_or_listening(self):
+        initial = server.read_accounts()[0]
+        for listening in (False, True):
+            with self.subTest(listening=listening), mock.patch.object(server, "PROFILE_RECORDER_SYNC_ENABLED", True):
+                server.write_accounts([initial])
+                self.recorder.reset_mock()
+                self.recorder.return_value = [{"id": 1, "live_url": ROOM, "listening": listening}]
+                saved = self.tick()
+                self.assertNotIn("profileManagedRoomUrls", saved)
+                self.recorder.assert_called_once_with(server.BGO, path="/api/lives", timeout=5)
+
+    def test_room_rotation_never_stops_a_legacy_possible_adoption(self):
+        previous = "https://live.douyin.com/000000000000002"
         server.write_accounts([{**server.read_accounts()[0], "roomUrl": previous, "profileSyncedRoomUrl": previous}])
         self.recorder.return_value = [{"id": 1, "live_url": previous, "listening": True}]
         with mock.patch.object(server, "PROFILE_RECORDER_SYNC_ENABLED", True):
             saved = self.tick()
-        self.assertEqual(saved["profileSyncedRoomUrl"], ROOM)
-        self.assertEqual(saved["retiredRoomUrls"], [previous])
-        self.recorder.assert_any_call(server.BGO, path="/api/lives/1/stop", timeout=10)
+        self.assertEqual(saved["profileManagedRoomUrls"], [ROOM])
+        self.assertEqual(self.recorder.call_args_list, [
+            mock.call(server.BGO, path="/api/lives", timeout=5),
+            mock.call(server.BGO, method="POST", path="/api/lives", payload=[{"url": ROOM, "listen": True}], timeout=15),
+        ])
 
     def test_not_due_account_is_not_polled(self):
         server.write_accounts([{**server.read_accounts()[0], "profileNextCheckAt": "2035-01-01T00:00:00+00:00"}])
@@ -108,8 +132,20 @@ class ProfileMonitorTests(unittest.TestCase):
         self.assertNotIn("FIXTURE_PRIVATE_BROWSER_ERROR", server.ACCOUNT_FILE.read_text())
         self.assertEqual(saved["profileNextCheckAt"], "2027-01-15T08:02:00+00:00")
 
+    def test_bridge_checks_its_own_gate_before_discovering_the_runtime(self):
+        with mock.patch.object(visible_profile, "discover_node") as node, \
+             mock.patch.object(visible_profile, "discover_playwright") as playwright, \
+             mock.patch.object(visible_profile.subprocess, "run") as run:
+            for value in ("", "true", "01", "1 "):
+                with self.subTest(value=value), mock.patch.dict(os.environ, {"LIVEOPS_PROFILE_AUTO_READ": value}):
+                    self.assertEqual(visible_profile.resolve_profile_state(PROFILE_ID)["reason"], "auto_read_disabled")
+        node.assert_not_called()
+        playwright.assert_not_called()
+        run.assert_not_called()
+
     def test_bridge_passes_identifier_outside_command_line_and_discards_failed_output(self):
-        with mock.patch.object(visible_profile, "discover_node", return_value="fixture-node"), \
+        with mock.patch.dict(os.environ, {"LIVEOPS_PROFILE_AUTO_READ": "1"}), \
+             mock.patch.object(visible_profile, "discover_node", return_value="fixture-node"), \
              mock.patch.object(visible_profile, "discover_playwright", return_value="fixture-module"), \
              mock.patch.object(visible_profile.subprocess, "run", side_effect=subprocess.TimeoutExpired([], 45)) as run:
             result = visible_profile.resolve_profile_state(PROFILE_ID)

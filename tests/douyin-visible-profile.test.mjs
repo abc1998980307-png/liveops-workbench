@@ -3,17 +3,31 @@ import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import { PROFILE_ORIGIN, ROOM_ORIGIN, visibleProfilePageSnapshot } from '../rpa/douyin-visible-profile.mjs';
-import { readVisibleProfile } from '../rpa/douyin-visible-profile-reader.mjs';
+import { guardDocumentNavigation, readVisibleProfile, readVisibleProfileEntry } from '../rpa/douyin-visible-profile-reader.mjs';
 
 const fixtureId = 'Synthetic_Fixture_Profile_001';
 const otherId = 'Synthetic_Fixture_Profile_002';
 const profileUrl = `${PROFILE_ORIGIN}/user/${fixtureId}`;
 const roomUrl = `${ROOM_ORIGIN}/000000000000011`;
 const fixtureName = '夹具人物·纸月';
-const liveMarker = '<span role="status">当前正在直播</span>';
+const liveMarker = '<span data-e2e="user-live-status">当前正在直播</span>';
+const offlineMarker = '<span data-e2e="user-live-status">当前未开播</span>';
 const roomEntry = `<a href="${roomUrl}">进入直播间</a>`;
 const ownerHeader = (content = '', name = `<h1>${fixtureName}</h1>`) =>
   `<header data-e2e="user-info">${name}${content}</header>`;
+
+test('reader entry checks explicit opt-in before reading input or resolving a profile', async () => {
+  const unexpected = () => assert.fail('reader should be disabled');
+  for (const value of [undefined, 'true', '01', '1 ']) {
+    assert.equal((await readVisibleProfileEntry({
+      env: { LIVEOPS_PROFILE_AUTO_READ: value }, read: unexpected, resolve: unexpected,
+    })).reason, 'auto_read_disabled');
+  }
+  const result = await readVisibleProfileEntry({
+    env: { LIVEOPS_PROFILE_AUTO_READ: '1' }, read: () => fixtureId, resolve: id => ({ id }),
+  });
+  assert.deepEqual(result, { id: fixtureId });
+});
 
 // Use the standard HTML parser and a deliberately small DOM substitute. This
 // evaluates the real page function on fictional markup without a browser or a socket.
@@ -78,7 +92,8 @@ function fixtureDom(markup, url) {
       getAttribute: key => Object.hasOwn(attrs, key) ? (attrs[key] ?? '') : null,
       get href() { return attrs.href ? new URL(attrs.href, url).href : ''; },
       getClientRects: () => attrs['data-fixture-offscreen'] === undefined ? [rect] : [],
-      getBoundingClientRect: () => attrs['data-fixture-clipped'] === undefined ? rect : {...rect, right: rect.left},
+      getBoundingClientRect: () => attrs['data-fixture-clipped'] === undefined ? rect :
+        { ...rect, right: rect.left + Number(attrs['data-fixture-clipped'] || 0) },
       matches: selector => selectorMatches(element, selector),
       closest: selector => element.matches(selector) ? element : parentElement?.closest(selector) ?? null,
       contains: target => target === element || Boolean(target.parentElement && element.contains(target.parentElement)),
@@ -106,7 +121,8 @@ function fixtureDom(markup, url) {
     return { display: properties.display ?? 'block', visibility: properties.visibility ?? 'visible',
       opacity: properties.opacity ?? '1', contentVisibility: properties['content-visibility'] ?? 'visible',
       clip: properties.clip ?? 'auto', clipPath: properties['clip-path'] ?? 'none',
-      overflowX: properties.overflow ?? 'visible' };
+      overflowX: properties.overflow ?? 'visible', filter: properties.filter,
+      color: properties.color, webkitTextFillColor: properties['-webkit-text-fill-color'], fontSize: properties['font-size'] };
   };
   return { document, location: new URL(url), getComputedStyle, URL, NodeFilter: { SHOW_TEXT: 4 },
     innerWidth: 1280, innerHeight: 720 };
@@ -170,10 +186,32 @@ test('ambiguous visible names and names outside the owner header are ignored', (
 });
 
 test('a generic page heading and nearby status do not establish an owner', () => {
-  const result = readHtml(`<main><header><h1>夹具页面标题</h1>${liveMarker}</header></main>`);
+  const result = readHtml(`<main><header><h1 data-e2e="user-nickname">夹具页面标题</h1>${liveMarker}</header></main>`);
   assert.equal(result.nickname, '');
   assert.equal(result.live, false);
   assert.equal(result.reason, 'owner_missing');
+});
+
+test('a nested owner candidate or generic status within the owner area is not evidence of live', () => {
+  const nestedOwner = readHtml(`<main>${ownerHeader(`<div data-e2e="user-profile-header">
+    <h1>夹具推荐人物</h1>${liveMarker}</div>`)}</main>`);
+  assert.equal(nestedOwner.reason, 'owner_conflict');
+  assert.equal(nestedOwner.nickname, '');
+  assert.equal(nestedOwner.live, false);
+  for (const marker of ['role="status"', 'data-e2e="live-status"']) {
+    const genericStatus = readHtml(`<main>${ownerHeader(`<div><span ${marker}>正在直播</span></div>`)}</main>`);
+    assert.equal(genericStatus.nickname, fixtureName);
+    assert.equal(genericStatus.live, false);
+  }
+});
+
+test('a visible competing profile identity invalidates the candidate owner header', () => {
+  const content = `<a href="${PROFILE_ORIGIN}/user/${otherId}">${fixtureName}</a>${liveMarker}${roomEntry}`;
+  const result = readHtml(`<main>${ownerHeader(content)}</main>`);
+  assert.equal(result.reason, 'owner_conflict');
+  assert.equal(result.nickname, '');
+  assert.equal(result.live, false);
+  assert.equal(result.roomUrl, null);
 });
 
 test('a hidden heading does not invalidate the unique visible owner name', () => {
@@ -190,7 +228,7 @@ test('an explicit visible owner marker is accepted independently of the room', (
 });
 
 test('conflicting real-time markers do not suppress the independently verified nickname', () => {
-  const result = readHtml(`<main>${ownerHeader(`${liveMarker}<span role="status">当前未开播</span>${roomEntry}`)}</main>`);
+  const result = readHtml(`<main>${ownerHeader(`${liveMarker}${offlineMarker}${roomEntry}`)}</main>`);
   assert.equal(result.nickname, fixtureName);
   assert.equal(result.live, false);
   assert.equal(result.reason, 'state_conflict');
@@ -202,14 +240,27 @@ test('hidden, offscreen, script, announcement, replay, and recommendation conten
     <span style="display:none">${liveMarker}</span><span aria-hidden="true">${liveMarker}</span>
     <span style="clip-path:inset(50%)">${liveMarker}</span>
     <span style="overflow:hidden" data-fixture-clipped>${liveMarker}</span>
-    <span data-fixture-offscreen role="status">当前正在直播</span><script>当前正在直播</script>
-    <span role="status">直播预告</span><span role="status">直播回放</span>
+    <span data-fixture-offscreen data-e2e="user-live-status">当前正在直播</span><script>当前正在直播</script>
+    <span data-e2e="user-live-status">直播预告</span><span data-e2e="user-live-status">直播回放</span>
     <article>${liveMarker}${roomEntry}</article><a href="${roomUrl}">直播广场</a>`)}
     <aside>${liveMarker}${roomEntry}</aside></main>`);
   assert.equal(result.nickname, fixtureName);
   assert.equal(result.live, false);
   assert.equal(result.roomUrl, null);
   assert.equal(result.reason, 'live_unconfirmed');
+});
+
+test('text clipped mid-string or made transparent does not confirm live', () => {
+  for (const markup of [
+    `<div style="overflow:hidden" data-fixture-clipped="8">${liveMarker}</div>`,
+    `<div style="filter:opacity(0)">${liveMarker}</div>`,
+    '<span data-e2e="user-live-status" style="-webkit-text-fill-color:transparent">正在直播</span>',
+  ]) {
+    const snapshot = readHtml(`<main>${ownerHeader(markup)}</main>`);
+    assert.equal(snapshot.reason, 'live_unconfirmed');
+    assert.equal(snapshot.nickname, fixtureName);
+    assert.equal(snapshot.live, false);
+  }
 });
 
 test('a real login wall prevents reading otherwise visible owner data', () => {
@@ -228,7 +279,7 @@ test('a room owner link must point to the exact profile, not merely have the sam
 });
 
 test('missing, generic, and replay-only evidence produce unknown at the reader boundary', async () => {
-  for (const markup of ['', `<a href="${roomUrl}">直播广场</a>`, '<span role="status">直播回放</span>']) {
+  for (const markup of ['', `<a href="${roomUrl}">直播广场</a>`, '<span data-e2e="user-live-status">直播回放</span>']) {
     const { result, navigations } = await readFixture(`<main>${ownerHeader(markup)}</main>`);
     assert.equal(result.status, 'unknown');
     assert.equal(result.nickname, fixtureName);
@@ -248,11 +299,10 @@ test('a current live marker produces live even without a valid nickname or confi
 });
 
 test('only an explicit current negative marker can produce offline', async () => {
-  const notLive = '<span role="status">当前未开播</span>';
-  const { result: negative } = await readFixture(`<main>${ownerHeader(notLive)}</main>`);
+  const { result: negative } = await readFixture(`<main>${ownerHeader(offlineMarker)}</main>`);
   assert.equal(negative.status, 'offline');
   assert.equal(negative.nickname, fixtureName);
-  const { result: conflict } = await readFixture(`<main>${ownerHeader(`${notLive}${liveMarker}`)}</main>`);
+  const { result: conflict } = await readFixture(`<main>${ownerHeader(`${offlineMarker}${liveMarker}`)}</main>`);
   assert.equal(conflict.status, 'unknown');
   assert.equal(conflict.nickname, fixtureName);
 });
@@ -278,4 +328,76 @@ test('reader failures emit a fixed reason without raw errors or account data', a
   const result = await readVisibleProfile({ async goto() { throw new Error(`fixture exception ${profileUrl}`); } }, fixtureId);
   assert.deepEqual(result, { status: 'unknown', nickname: '', roomUrl: null, roomOwnerVerified: false,
     reason: 'page_unavailable' });
+});
+
+test('the reader does not trust the snapshot to authorize another navigation', async () => {
+  const destinations = ['https://fixture.invalid/000000000000011', `${roomUrl}?mock=1`, `${ROOM_ORIGIN}/not-a-room`];
+  for (const destination of destinations) {
+    const navigations = [];
+    const result = await readVisibleProfile({
+      url: () => profileUrl,
+      async goto(target) { navigations.push(target); return { status: () => 200 }; },
+      async evaluate() { return { reason: 'live_marker', live: true, roomUrl: destination }; },
+    }, fixtureId, { renderTimeoutMs: 0 });
+    assert.deepEqual(navigations, [profileUrl]);
+    assert.equal(result.reason, 'page_mismatch');
+    assert.equal(result.status, 'unknown');
+    assert.equal(result.roomUrl, null);
+  }
+});
+
+test('an access failure or changed actual route prevents inspection of the DOM', async () => {
+  for (const [status, route, reason] of [
+    [403, profileUrl, 'access_restricted'],
+    [429, profileUrl, 'access_restricted'],
+    [503, profileUrl, 'page_unavailable'],
+    [200, `${profileUrl}?mock=1`, 'page_mismatch'],
+  ]) {
+    let inspected = false;
+    const result = await readVisibleProfile({
+      url: () => route,
+      async goto() { return { status: () => status }; },
+      async evaluate() { inspected = true; },
+    }, fixtureId, { renderTimeoutMs: 0 });
+    assert.equal(inspected, false);
+    assert.deepEqual(result, { reason, status: 'unknown', nickname: '', roomUrl: null, roomOwnerVerified: false });
+  }
+});
+
+test('mock CDP guard rejects unexpected document redirects and subframe requests', async () => {
+  const page = {};
+  const sent = [];
+  let onPaused;
+  const session = {
+    async send(command, params) {
+      sent.push([command, params]);
+      if (command === 'Page.getFrameTree') return { frameTree: { frame: { id: 'fixture-main' } } };
+    },
+    on(event, callback) { assert.equal(event, 'Fetch.requestPaused'); onPaused = callback; },
+  };
+  const authorize = await guardDocumentNavigation({
+    async newCDPSession(actual) { assert.equal(actual, page); return session; },
+  }, page);
+  assert.deepEqual(sent.splice(0), [
+    ['Page.getFrameTree', undefined],
+    ['Fetch.enable', { patterns: [{ resourceType: 'Document', requestStage: 'Request' }] }],
+  ]);
+  const paused = (requestId, url, { frameId = 'fixture-main', method = 'GET', redirectedRequestId } = {}) =>
+    onPaused({ requestId, frameId, request: { url, method }, redirectedRequestId });
+  paused('unarmed', profileUrl);
+  authorize(profileUrl);
+  paused('profile', profileUrl);
+  paused('slash', `${profileUrl}/`, { redirectedRequestId: 'profile' });
+  paused('redirect', 'https://fixture.invalid/redirect', { redirectedRequestId: 'slash' });
+  paused('query', `${profileUrl}?mock=1`);
+  paused('nested', profileUrl, { frameId: 'fixture-child' });
+  paused('unsafe-method', profileUrl, { method: 'POST' });
+  authorize(roomUrl);
+  paused('previous-target', profileUrl);
+  paused('room', roomUrl);
+  assert.deepEqual(sent.map(([command, { requestId }]) => [requestId, command]), [
+    ['unarmed', 'Fetch.failRequest'], ['profile', 'Fetch.continueRequest'], ['slash', 'Fetch.continueRequest'],
+    ['redirect', 'Fetch.failRequest'], ['query', 'Fetch.failRequest'], ['nested', 'Fetch.failRequest'],
+    ['unsafe-method', 'Fetch.failRequest'], ['previous-target', 'Fetch.failRequest'], ['room', 'Fetch.continueRequest'],
+  ]);
 });

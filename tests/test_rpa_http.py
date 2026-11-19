@@ -390,7 +390,7 @@ class RpaHttpTests(unittest.TestCase):
                     "id": profile_id, "name": "主页账号", "handle": "profile-id",
                     "type": "own", "profileUrl": "https://www.douyin.com/user/profile-id",
                     "secUserId": "profile-id", "roomUrl": room_url, "monitoring": True,
-                    "profileReason": "room_verified", "profileSyncedRoomUrl": room_url,
+                    "profileReason": "room_verified", "profileManagedRoomUrls": [room_url],
                 },
                 {"id": "other-account", "name": "其他账号", "handle": "other", "type": "own", "roomUrl": room_url},
             ]), encoding="utf-8")

@@ -23,6 +23,7 @@ REASONS = {
     "access_restricted": "unknown",
     "page_unavailable": "unknown",
     "browser_unavailable": "unknown",
+    "auto_read_disabled": "unknown",
     "read_failed": "unknown",
     "invalid_profile": "unknown",
     "room_owner_unverified": "unknown",
@@ -39,7 +40,7 @@ def checked_result(value, sec_user_id):
         reason = "read_failed"
     nickname = value.get("nickname")
     nickname = nickname.strip() if isinstance(nickname, str) else ""
-    if (reason in {"browser_unavailable", "read_failed", "invalid_profile"}
+    if (reason in {"browser_unavailable", "auto_read_disabled", "read_failed", "invalid_profile"}
             or nickname.casefold() == sec_user_id.casefold() or len(nickname) > 100):
         nickname = ""
     room_url = value.get("roomUrl")
@@ -53,6 +54,8 @@ def checked_result(value, sec_user_id):
 
 def resolve_profile_state(sec_user_id):
     """Pass the identifier over a private one-shot pipe and discard raw errors."""
+    if os.environ.get("LIVEOPS_PROFILE_AUTO_READ") != "1":
+        return checked_result({"status": "unknown", "reason": "auto_read_disabled"}, sec_user_id)
     try:
         node, playwright = discover_node(), discover_playwright()
     except (OSError, RuntimeError):

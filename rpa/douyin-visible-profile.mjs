@@ -29,12 +29,13 @@ export function visibleProfilePageSnapshot({ expectedSecUserId, profileUrl, room
       const style = getComputedStyle(node);
       if (style.display === 'none' || ['hidden', 'collapse'].includes(style.visibility) ||
           Number(style.opacity) === 0 || style.contentVisibility === 'hidden' ||
+          /\bopacity\(\s*0(?:%|\.0+%?)?\s*\)/i.test(style.filter || '') ||
           // A clipped label may be present for screen readers but never painted.
           (style.clip && style.clip !== 'auto') || (style.clipPath && style.clipPath !== 'none')) return false;
     }
     return true;
   };
-  const renderedRects = (rects, el) => {
+  const renderedRects = (rects, el, requireWhole = false) => {
     let [left, top, right, bottom] = [0, 0, innerWidth, innerHeight];
     for (let node = el; node; node = node.parentElement) {
       const style = getComputedStyle(node);
@@ -47,8 +48,11 @@ export function visibleProfilePageSnapshot({ expectedSecUserId, profileUrl, room
         [top, bottom] = [Math.max(top, y), Math.min(bottom, y2)];
       }
     }
-    return left < right && top < bottom && [...rects].some(rect => rect.width > 0 && rect.height > 0 &&
-      rect.right > left && rect.bottom > top && rect.left < right && rect.top < bottom);
+    if (left >= right || top >= bottom) return false;
+    const boxes = [...rects].filter(rect => rect.width > 0 && rect.height > 0);
+    return requireWhole ? boxes.length > 0 && boxes.every(rect =>
+      rect.left >= left && rect.top >= top && rect.right <= right && rect.bottom <= bottom) :
+      boxes.some(rect => rect.right > left && rect.bottom > top && rect.left < right && rect.top < bottom);
   };
   const inViewport = el => visuallyPresent(el) && renderedRects(el.getClientRects(), el);
   const cleanScope = (el, scope) => {
@@ -64,10 +68,14 @@ export function visibleProfilePageSnapshot({ expectedSecUserId, profileUrl, room
       if (!visuallyPresent(node.parentElement) || !cleanScope(node.parentElement, scope))
         continue;
       const textStyle = getComputedStyle(node.parentElement);
-      if (textStyle.fontSize === '0px' || /^(?:transparent|rgba\([^,]+,[^,]+,[^,]+,\s*0\))$/i.test(textStyle.color))
+      const transparent = /^(?:transparent|rgba\([^,]+,[^,]+,[^,]+,\s*0\))$/i;
+      if (textStyle.fontSize === '0px' || transparent.test(textStyle.color) || transparent.test(textStyle.webkitTextFillColor))
         continue;
       range.selectNodeContents(node);
-      if (renderedRects(range.getClientRects(), node.parentElement)) chunks.push(node.nodeValue);
+      const rects = range.getClientRects();
+      if (!renderedRects(rects, node.parentElement)) continue;
+      if (!renderedRects(rects, node.parentElement, true)) return '';
+      chunks.push(node.nodeValue);
     }
     return normalize(chunks.join(''));
   };
@@ -79,21 +87,18 @@ export function visibleProfilePageSnapshot({ expectedSecUserId, profileUrl, room
     '[data-e2e="login-wall"], [data-e2e="captcha"], [data-e2e="security-challenge"], [data-e2e="access-denied"]';
   if (visible(document, blocking).some(el => wallLabels.test(renderedText(el)))) return state('access_restricted');
 
+  // These are supported candidate markers, not verified live-site selectors.
   const rootSelector = phase === 'room' ? '[data-e2e="live-room-owner"], [data-e2e="live-host"]' :
     '[data-e2e="user-info"], [data-e2e="user-profile-header"]';
-  const roots = visible(document, rootSelector);
-  if (!roots.length && phase === 'profile') {
-    roots.push(...visible(document, 'main > header').filter(el =>
-      visible(el, '[data-e2e="user-nickname"]').length));
-  }
-  const scopes = roots.filter(root => !roots.some(other => other !== root && root.contains(other)));
+  const scopes = visible(document, rootSelector);
   if (scopes.length !== 1) return state(scopes.length ? 'owner_conflict' : 'owner_missing');
   const scope = scopes[0];
 
   const liveWords = /^(?:当前正在直播|正在直播|直播中)$/;
   const offlineWords = /^(?:当前未开播|当前未在直播)$/;
   const oppositeWords = /^(?:当前未开播|当前未在直播|未在直播|不在直播|未开播|暂未开播|已下播|直播已结束|直播预告|直播回放|回放中)$/;
-  const markers = visible(scope, '[data-e2e="user-live-status"], [data-e2e="live-status"], [role=status]')
+  const markers = visible(scope, phase === 'room' ?
+    '[data-e2e="user-live-status"], [data-e2e="live-status"]' : '[data-e2e="user-live-status"]')
     .map(el => renderedText(el, scope));
   const live = markers.some(text => liveWords.test(text));
   const offline = markers.some(text => offlineWords.test(text));
@@ -106,15 +111,17 @@ export function visibleProfilePageSnapshot({ expectedSecUserId, profileUrl, room
       return url.protocol === 'https:' && !url.username && !url.password ? url : null;
     } catch { return null; }
   };
+  const profile = new URL(profileUrl);
+  const ownerLinks = visible(scope, 'a[href]').filter(el => renderedText(el, scope)).map(link)
+    .filter(url => url?.origin === profile.origin && /^\/user\/[A-Za-z0-9_-]{10,200}\/?$/.test(url.pathname));
   if (phase === 'room') {
-    const ownerLinks = visible(scope, 'a[href]').filter(el => renderedText(el, scope)).map(link)
-      .filter(url => url?.origin === new URL(profileUrl).origin && /^\/user\/[A-Za-z0-9_-]{10,200}\/?$/.test(url.pathname));
-    const ownerVerified = ownerLinks.length === 1 && samePage(ownerLinks[0], new URL(profileUrl));
+    const ownerVerified = ownerLinks.length === 1 && samePage(ownerLinks[0], profile);
     return { ...state(conflict ? 'state_conflict' : !ownerVerified ?
       (ownerLinks.length ? 'room_owner_conflict' : 'room_owner_unverified') :
       !live ? (opposed ? 'room_not_live' : 'live_unconfirmed') : 'room_verified'),
       live: live && !conflict, ownerVerified };
   }
+  if (ownerLinks.some(url => !samePage(url, profile))) return state('owner_conflict');
 
   const names = visible(scope, '[data-e2e="user-nickname"], h1')
     .filter(el => !el.closest('a[href], button, [role=button]'));

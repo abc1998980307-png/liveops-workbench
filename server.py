@@ -24,7 +24,7 @@ from douyin_profile import ProfileLookupError, normalize_profile_link
 from visible_profile import READ_FAILURES, REASONS, checked_result, resolve_profile_state
 from rpa_bridge import COLLECTOR, DATA as RPA_DATA
 from hourly_fact_status import hourly_fact_status
-from recorder_service import RecorderManager, RecorderError
+from recorder_service import RecorderManager, RecorderError, profile_managed_room_urls
 from runtime_config import DATA_ROOT
 from dependency_service import DependencyManager
 from recording_sessions import RecordingSessions
@@ -411,14 +411,21 @@ def _other_account_uses_room(accounts, account_id, room_url):
 
 def _sync_profile_room(account, rooms):
     room_url = account["roomUrl"]
+    accounts = read_accounts()
+    managed_urls = profile_managed_room_urls(account)
     room = next((item for item in rooms if normalized_url(item.get("live_url", "")) == normalized_url(room_url)), None)
-    if not room:
-        service_request(BGO, method="POST", path="/api/lives", payload=[{"url": room_url, "listen": True}], timeout=15)
-    elif not room.get("listening"):
-        service_request(BGO, path=f"/api/lives/{urllib.parse.quote(str(room['id']))}/start", timeout=10)
-    previous = account.get("profileSyncedRoomUrl")
-    if (previous and previous != room_url
-            and not _other_account_uses_room(read_accounts(), account["id"], previous)):
+    if not _other_account_uses_room(accounts, account["id"], room_url):
+        if not room:
+            service_request(BGO, method="POST", path="/api/lives", payload=[{"url": room_url, "listen": True}], timeout=15)
+            if room_url not in managed_urls:
+                account["profileManagedRoomUrls"] = [*managed_urls, room_url]
+        elif room_url in managed_urls and not room.get("listening"):
+            service_request(BGO, path=f"/api/lives/{urllib.parse.quote(str(room['id']))}/start", timeout=10)
+    # Keep provenance for historical rooms. An active recording is never
+    # interrupted by rotation, and a later check can retire it once idle.
+    for previous in managed_urls:
+        if previous == room_url or _other_account_uses_room(accounts, account["id"], previous):
+            continue
         old = next((item for item in rooms if normalized_url(item.get("live_url", "")) == previous), None)
         if old and old.get("listening") and not old.get("recording") and not old.get("status"):
             service_request(BGO, path=f"/api/lives/{urllib.parse.quote(str(old['id']))}/stop", timeout=10)
@@ -446,21 +453,22 @@ def profile_monitor_tick(now=None, resolver=None):
                 if not current or not PROFILE_RECORDER_SYNC_ENABLED or not result["roomOwnerVerified"]:
                     continue
                 sync_reason = None
-                synced_room = current.get("profileSyncedRoomUrl")
+                managed_urls = profile_managed_room_urls(current)
                 try:
                     rooms = available_recorder_rooms()
                     if rooms is None:
                         sync_reason = "recorder_unavailable"
                     else:
                         _sync_profile_room(current, rooms)
-                        synced_room = result["roomUrl"]
                 except (OSError, ValueError, KeyError):
                     sync_reason = "recorder_sync_failed"
-                if current.get("profileSyncReason") != sync_reason or synced_room != current.get("profileSyncedRoomUrl"):
+                new_managed_urls = profile_managed_room_urls(current)
+                if current.get("profileSyncReason") != sync_reason or new_managed_urls != managed_urls:
                     accounts = read_accounts()
                     saved = account_by_id(accounts, current["id"])
                     saved["profileSyncReason"] = sync_reason
-                    saved["profileSyncedRoomUrl"] = synced_room
+                    if new_managed_urls != managed_urls:
+                        saved["profileManagedRoomUrls"] = new_managed_urls
                     write_accounts(accounts)
     finally:
         PROFILE_MONITOR_LOCK.release()
@@ -562,7 +570,7 @@ def account_snapshot(rooms):
             room_label = "尚未绑定直播间链接" if not room_url else "等待开播"
         output.append({
             **{key: val for key, val in account.items() if key not in
-               ("profileError", "recorderSyncError", "profileRevision", "profileSyncedRoomUrl")},
+               ("profileError", "recorderSyncError", "profileRevision", "profileSyncedRoomUrl", "profileManagedRoomUrls")},
             **(profile_name_fields(account, candidate) if is_profile or candidate else {}),
             **({"profileAutoReadEnabled": PROFILE_AUTO_READ_ENABLED} if is_profile or candidate else {}),
             **({"profileStatus": "unknown"} if is_profile and state == "unknown" else {}),
@@ -1949,7 +1957,7 @@ class Handler(BaseHTTPRequestHandler):
                         if enabled and PROFILE_AUTO_READ_ENABLED:
                             PROFILE_MONITOR_WAKE.set()
                         if (not enabled and PROFILE_AUTO_READ_ENABLED and PROFILE_RECORDER_SYNC_ENABLED
-                                and verified_room and account.get("roomUrl") and account.get("roomUrl") == account.get("profileSyncedRoomUrl")
+                                and verified_room and account.get("roomUrl") in profile_managed_room_urls(account)
                                 and not _other_account_uses_room(accounts, account["id"], account["roomUrl"])):
                             rooms = available_recorder_rooms()
                             room = next((item for item in rooms or [] if normalized_url(item.get("live_url", "")) == normalized_url(account["roomUrl"])), None)
@@ -2011,9 +2019,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 is_profile = bool(account.get("profileUrl"))
                 if is_profile:
-                    synced_room = account.get("profileSyncedRoomUrl")
-                    room_urls = [synced_room] if (
-                        PROFILE_AUTO_READ_ENABLED and PROFILE_RECORDER_SYNC_ENABLED and synced_room
+                    room_urls = profile_managed_room_urls(account) if (
+                        PROFILE_AUTO_READ_ENABLED and PROFILE_RECORDER_SYNC_ENABLED
                     ) else []
                 else:
                     room_urls = list(dict.fromkeys(
