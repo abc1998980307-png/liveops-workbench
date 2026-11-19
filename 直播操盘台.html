@@ -393,7 +393,7 @@
                 <div class="control-row">
                   <div class="search-wrap"><span class="search-symbol"></span><input id="accountSearch" type="search" placeholder="搜索抖音号或账号名称" aria-label="搜索账号"></div>
                   <select class="filter" id="typeFilter" aria-label="账号类型"><option value="all">全部类型</option><option value="own">自有账号</option><option value="competitor">竞品账号</option></select>
-                  <select class="filter" id="stateFilter" aria-label="直播状态"><option value="all">全部状态</option><option value="live">正在直播</option><option value="offline">未开播</option><option value="error">采集异常</option><option value="paused">监测已暂停</option><option value="pending">待接入</option></select>
+                  <select class="filter" id="stateFilter" aria-label="直播状态"><option value="all">全部状态</option><option value="live">正在直播</option><option value="offline">未开播</option><option value="error">采集异常</option><option value="paused">监测已暂停</option><option value="pending">待接入</option><option value="unavailable">状态待确认</option></select>
                 </div>
                 <div class="table-wrap">
                   <table>
@@ -657,6 +657,7 @@
       {id:"platformTrends", name:"平台内容趋势", short:"趋", desc:"公开内容趋势", status:"未接入", cls:"", note:"趋势指数", detail:"趋势指数不等同于店铺搜索量或成交数据。"}
     ];
     let accounts = [];
+    let accountRecorderConnected = null;
     let selectedId = null;
     let keywordResults = [];
     let recordingFileCount = 0;
@@ -689,7 +690,7 @@
     async function apiRequest(path, options = {}) {
       const response = await fetch(path, {headers:{"Content-Type":"application/json"}, ...options});
       const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.error || `本机服务返回 ${response.status}`);
+      if (!response.ok) throw Object.assign(new Error(body?.error || `本机服务返回 ${response.status}`), {status: response.status, body});
       return body;
     }
     function formatTime(value) {
@@ -703,6 +704,7 @@
         const errorCode = errorText.match(/\b\d{3}\b/)?.[0];
         return `<span class="state error" title="${esc(errorText)}"><span class="state-dot"></span>采集异常</span><span class="data-origin">${errorCode ? `HTTP ${errorCode}` : "查看详情"}</span>`;
       }
+      if (account.state === "unavailable") return `<span class="state pending"><span class="state-dot"></span>状态待确认</span><span class="data-origin">录制器未连接</span>`;
       if (account.state === "paused") return `<span class="state pending"><span class="state-dot"></span>监测已暂停</span><span class="data-origin">手动暂停了开播检查</span>`;
       if (account.state === "pending") return `<span class="state pending"><span class="state-dot"></span>${account.profileUrl ? account.profileStatus === "live" ? "已发现直播间" : "主页检测中" : account.profileCandidate ? "可开启主页检测" : "待接入直播间"}</span><span class="data-origin">${esc(account.room || "等待下一场")}</span>`;
       return `<span class="state offline"><span class="state-dot"></span>未开播</span><span class="data-origin">${esc(account.room || "等待下一场")}</span>`;
@@ -787,12 +789,10 @@
       try {
         const result = await apiRequest("/api/status");
         serviceState = result.services || {};
-        document.getElementById("lastChecked").textContent = formatTime(result.lastChecked);
         document.getElementById("sourceCheckedAt").textContent = "最近状态检查 " + formatTime(result.lastChecked) + "；检查状态不会开启已暂停的采集。";
         applyServiceStatuses();
       } catch (error) {
         serviceState = {};
-        document.getElementById("lastChecked").textContent = "本机服务不可用";
         document.getElementById("sourceCheckedAt").textContent = "状态检查失败：" + error.message;
         applyServiceStatuses();
       }
@@ -803,11 +803,17 @@
       try {
         const result = await apiRequest("/api/accounts");
         accounts = result.accounts || [];
+        accountRecorderConnected = result.connected === true;
         renderAccounts(); renderDetail();
-        document.getElementById("lastChecked").textContent = timeNow();
+        const availability = accountRecorderConnected === false ? " · 录制器未连接，已显示本地账号" : "";
+        document.getElementById("lastChecked").textContent = timeNow() + availability;
+        return true;
       } catch (error) {
+        accountRecorderConnected = false;
+        renderDetail();
         document.getElementById("lastChecked").textContent = "读取失败";
         if (recorderState?.connected) toast(error.message);
+        return false;
       }
     }
     async function refreshHotwords() {
@@ -1068,14 +1074,17 @@
       if (!a) { panel.innerHTML = `<div class="panel-head"><div class="panel-title">账号详情</div></div><div class="panel-body"><div class="table-empty">选择一个账号查看详情</div></div>`; return; }
       const isLive = a.state === "live";
       const isPaused = a.state === "paused";
+      const isUnavailable = a.state === "unavailable";
+      const canMonitor = accountRecorderConnected && (a.roomUrl || a.profileUrl || a.profileCandidate);
+      const recordingUnknown = accountRecorderConnected === false || a.state === "error";
       panel.innerHTML = `<div class="panel-head"><div><div class="panel-title">账号详情</div><div class="panel-subtitle">开播与录制状态</div></div></div>
         <div class="panel-body"><div class="detail-title-row"><div class="detail-account"><div class="account-avatar" style="background:${esc(a.color || "#e7eeeb")}">${esc(a.initials || a.name.slice(0,1))}</div><div><div class="detail-name">${esc(a.name)}</div><div class="detail-id">${esc(a.handle || a.id)} · ${a.type === "own" ? "自有账号" : "竞品账号"}</div></div></div><span class="tag ${a.type}">${a.type === "own" ? "自有" : "竞品"}</span></div>
-        <div class="detail-state-line"><strong>${isLive ? "● 正在直播" : isPaused ? "监测已暂停" : a.state === "pending" ? (a.profileUrl ? a.profileStatus === "live" ? "已发现直播间" : "主页检测中" : a.profileCandidate ? "可开启主页检测" : "等待接入") : a.state === "error" ? "采集异常" : "○ 当前未开播"}</strong><span>${isLive ? (Number.isFinite(a.minutes) ? "本机已监测 " + a.minutes + " 分钟" : "监测时长未知") : esc(a.state === "error" ? (a.lastError || "无法确认直播状态") : (a.room || "等待下一场"))}</span></div>
-        <div class="metric-grid"><div class="metric"><div class="metric-label">数据来源</div><div class="metric-value">${a.bgoId ? "bililive-go" : "未连接"}</div></div><div class="metric"><div class="metric-label">录制状态</div><div class="metric-value">${a.recording ? "录制中" : a.state === "error" ? "未确认" : isLive ? "等待录制状态" : "未录制"}</div></div></div>
+        <div class="detail-state-line"><strong>${isLive ? "● 正在直播" : isPaused ? "监测已暂停" : isUnavailable ? "状态待确认" : a.state === "pending" ? (a.profileUrl ? a.profileStatus === "live" ? "已发现直播间" : "主页检测中" : a.profileCandidate ? "可开启主页检测" : "等待接入") : a.state === "error" ? "采集异常" : "○ 当前未开播"}</strong><span>${isLive ? (Number.isFinite(a.minutes) ? "本机已监测 " + a.minutes + " 分钟" : "监测时长未知") : esc(a.state === "error" ? (a.lastError || "无法确认直播状态") : (a.room || "等待下一场"))}</span></div>
+        <div class="metric-grid"><div class="metric"><div class="metric-label">数据来源</div><div class="metric-value">${a.bgoId ? "bililive-go" : "未连接"}</div></div><div class="metric"><div class="metric-label">录制状态</div><div class="metric-value">${a.recording ? "录制中" : recordingUnknown ? "未确认" : isLive ? "等待录制状态" : "未录制"}</div></div></div>
         <div class="source-note" style="text-align:left;margin-top:3px">${esc(a.origin || "本机采集状态")} · 最近检查 ${timeNow()}</div>
-        <div class="detail-actions"><button class="btn small" id="toggleMonitor" ${!(a.roomUrl || a.profileUrl || a.profileCandidate) ? "disabled" : ""}>${a.monitoring ? "暂停监测" : "开启监测"}</button><button class="btn small" type="button" data-go-view="business">账号连接与采集</button><button class="btn small" id="removeAccount">移出列表</button></div></div>`;
+        <div class="detail-actions"><button class="btn small" id="toggleMonitor" ${canMonitor ? "" : "disabled"}>${a.monitoring ? "暂停监测" : "开启监测"}</button><button class="btn small" type="button" data-go-view="business">账号连接与采集</button><button class="btn small" id="removeAccount">移出列表</button></div></div>`;
       document.getElementById("toggleMonitor").addEventListener("click", async () => {
-        if (!(a.roomUrl || a.profileUrl || a.profileCandidate)) { toast("请先添加抖音主页链接"); return; }
+        if (!canMonitor) return;
         try {
           await apiRequest(`/api/accounts/${encodeURIComponent(a.id)}/monitor`, {method:"POST", body:JSON.stringify({enabled:!a.monitoring})});
           await refreshAccounts(); toast(a.monitoring ? "已暂停监测" : a.profileUrl || a.profileCandidate ? "已开启主页检测，正在识别直播间" : "已开启监测");
@@ -1151,7 +1160,21 @@
           const result = await apiRequest("/api/accounts", {method:"POST", body:JSON.stringify({name, type, profileUrl})});
           selectedId = result.account.id; closeModal(); await refreshAccounts();
           toast("主页已添加；在账号详情中开启监测后自动识别直播间");
-        } catch (error) { toast(error.message); }
+        } catch (error) {
+          const existingId = error.body?.existingAccountId;
+          if (error.status === 409 && typeof existingId === "string" && await refreshAccounts() && accounts.some(account => account.id === existingId)) {
+            document.getElementById("accountSearch").value = "";
+            document.getElementById("typeFilter").value = "all";
+            document.getElementById("stateFilter").value = "all";
+            selectedId = existingId;
+            closeModal();
+            renderAccounts(); renderDetail();
+            document.querySelector(`button[data-open="${CSS.escape(existingId)}"]`)?.focus();
+            toast("该账号已经存在，已定位到账号详情");
+            return;
+          }
+          toast(error.message);
+        }
       });
     }
     function showSourceInfo(i) {
@@ -1177,7 +1200,7 @@
       const url = URL.createObjectURL(new Blob([csv], {type:"text/csv;charset=utf-8"}));
       const a=document.createElement("a"); a.href=url; a.download=filename; a.click(); URL.revokeObjectURL(url);
     }
-    function exportAccounts() { downloadCsv("直播账号列表.csv", [["账号名称","抖音号","类型","状态","直播间链接","录制状态","数据来源"], ...accounts.map(a=>[a.name,a.handle,a.type === "own" ? "自有" : "竞品",a.state === "live" ? "直播中" : a.state === "pending" ? "待接入直播间" : "未开播",a.roomUrl,a.recording ? "录制中" : "未录制",a.origin])]); toast("账号列表已导出"); }
+    function exportAccounts() { downloadCsv("直播账号列表.csv", [["账号名称","抖音号","类型","状态","直播间链接","录制状态","数据来源"], ...accounts.map(a=>[a.name,a.handle,a.type === "own" ? "自有" : "竞品",a.state === "live" ? "直播中" : a.state === "pending" ? "待接入直播间" : a.state === "unavailable" ? "状态待确认" : a.state === "paused" ? "监测已暂停" : "未开播",a.roomUrl,a.recording ? "录制中" : accountRecorderConnected === false ? "未确认" : "未录制",a.origin])]); toast("账号列表已导出"); }
     function exportKeywords() { downloadCsv("抖音热点榜.csv", [["热点词","榜单热度","上榜时间","来源","链接"], ...keywordResults.map(k=>[k.title,k.hot,formatTime(k.timestamp),"DailyHotApi",k.url])]); toast("当前热点榜已导出"); }
     function generateKeywords() {
       renderKeywords();

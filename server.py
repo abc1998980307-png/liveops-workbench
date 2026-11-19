@@ -461,8 +461,15 @@ def live_minutes(room):
     return max(0, int(elapsed // 60))
 
 
-def account_snapshot():
+def recorder_rooms_for_accounts():
     rooms = service_request(BGO, path="/api/lives", timeout=5)
+    if not isinstance(rooms, list) or any(not isinstance(room, dict) or not isinstance(room.get("live_url", ""), str) for room in rooms):
+        raise ValueError("录制器直播间状态格式异常")
+    return rooms
+
+
+def account_snapshot(rooms):
+    recorder_connected = rooms is not None
     room_by_url = {normalized_url(room.get("live_url", "")): room for room in rooms or []}
     output = []
     tracked_urls = set()
@@ -476,7 +483,9 @@ def account_snapshot():
         monitoring = bool(account.get("monitoring")) if is_profile else bool(room and room.get("listening"))
         profile_status = account.get("profileStatus")
         profile_error = account.get("profileError")
-        if room and room.get("last_error"):
+        if not recorder_connected and not (is_profile and not monitoring):
+            state = "unavailable"
+        elif room and room.get("last_error"):
             state = "error"
         elif room and room.get("status"):
             state = "live"
@@ -495,7 +504,9 @@ def account_snapshot():
                 else "offline" if room
                 else "pending"
             )
-        if room:
+        if state == "unavailable":
+            room_label = "录制器未连接"
+        elif room:
             room_label = room.get("room_name") or "直播间"
         elif is_profile and monitoring and profile_status == "live":
             room_label = "已发现直播间，等待录制器状态"
@@ -1239,9 +1250,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/accounts":
             try:
-                self.send_json({"accounts": account_snapshot(), "connected": True})
-            except (OSError, ValueError, urllib.error.URLError) as error:
-                self.send_json({"connected": False, "error": str(error), "accounts": read_accounts()}, 503)
+                rooms = recorder_rooms_for_accounts()
+            except (OSError, ValueError):
+                rooms = None
+            self.send_json({"accounts": account_snapshot(rooms), "connected": rooms is not None})
             return
         if path == "/api/hotwords":
             if not self.rpa_request_allowed():
@@ -1706,11 +1718,13 @@ class Handler(BaseHTTPRequestHandler):
                 })
             with ACCOUNT_LOCK:
                 accounts = read_accounts()
-                if any(
-                    item.get("handle", "").lower() == handle.lower()
-                    or (profile_url and item.get("profileUrl") == profile_url)
-                    for item in accounts
-                ):
+                existing_profile = next(
+                    (item for item in accounts if profile_url and item.get("profileUrl") == profile_url), None,
+                )
+                if existing_profile:
+                    self.send_json({"error": "该账号已经存在", "existingAccountId": existing_profile["id"]}, 409)
+                    return
+                if any(item.get("handle", "").lower() == handle.lower() for item in accounts):
                     self.send_json({"error": "该账号已经存在"}, 409)
                     return
                 if room_url:
@@ -1907,7 +1921,7 @@ class Handler(BaseHTTPRequestHandler):
                         account["monitoring"] = enabled
                         write_accounts(accounts)
                 RECORDER.state()
-                self.send_json({"ok": True, "accounts": account_snapshot()})
+                self.send_json({"ok": True, "accounts": account_snapshot(recorder_rooms_for_accounts())})
             except (OSError, ValueError, urllib.error.URLError) as error:
                 self.send_json({"error": str(error)}, 502)
             return

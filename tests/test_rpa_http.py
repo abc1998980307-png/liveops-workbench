@@ -270,6 +270,46 @@ class RpaHttpTests(unittest.TestCase):
             self.assertEqual(status, 503)
             self.assertNotIn(account_id.encode(), data)
 
+    def test_saved_accounts_remain_visible_and_duplicate_profile_points_to_existing_row(self):
+        profile_id = "SyntheticProfileA"
+        profile_url = f"https://www.douyin.com/user/{profile_id}"
+        stored = [{
+            "id": "saved-profile", "name": "已保存账号", "handle": profile_id, "type": "competitor",
+            "profileUrl": profile_url, "monitoring": False, "profileStatus": "paused",
+        }, {
+            "id": "enabled-profile", "name": "已启用账号", "handle": "SyntheticProfileB", "type": "own",
+            "profileUrl": "https://www.douyin.com/user/SyntheticProfileB", "monitoring": True,
+            "profileStatus": "offline",
+        }]
+        with tempfile.TemporaryDirectory() as directory:
+            account_file = Path(directory) / "accounts.json"
+            original = json.dumps(stored).encode()
+            account_file.write_bytes(original)
+            with mock.patch.object(server, "ACCOUNT_FILE", account_file), \
+                 mock.patch.object(server, "service_request", side_effect=ConnectionRefusedError) as recorder:
+                status, data = self.request("GET", "/api/accounts")
+                self.assertEqual(status, 200)
+                result = json.loads(data)
+                self.assertFalse(result["connected"])
+                self.assertEqual([(row["id"], row["state"]) for row in result["accounts"]],
+                                 [("saved-profile", "paused"), ("enabled-profile", "unavailable")])
+
+                status, data = self.request("POST", "/api/accounts", json.dumps({
+                    "type": "own", "profileUrl": f"https://douyin.com/share/user/{profile_id}/?from=fixture",
+                }), {"Content-Type": "application/json"})
+                self.assertEqual(status, 409)
+                self.assertEqual(json.loads(data)["existingAccountId"], "saved-profile")
+                recorder.assert_called_once_with(server.BGO, path="/api/lives", timeout=5)
+
+            with mock.patch.object(server, "ACCOUNT_FILE", account_file), \
+                 mock.patch.object(server, "service_request", return_value=[]):
+                status, data = self.request("GET", "/api/accounts")
+                self.assertEqual(status, 200)
+                result = json.loads(data)
+                self.assertTrue(result["connected"])
+                self.assertEqual([row["state"] for row in result["accounts"]], ["paused", "offline"])
+            self.assertEqual(account_file.read_bytes(), original)
+
     def test_profile_link_account_can_be_created_and_monitored_without_room_url(self):
         profile_id = "MS4wLjABAAAA1234567890"
         profile_url = f"https://www.douyin.com/user/{profile_id}"
