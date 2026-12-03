@@ -4,7 +4,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { rpaDataRoot } from '../rpa/platform.mjs';
 import { FeishuError } from '../rpa/feishu.mjs';
 import { HourlyFactSync } from '../rpa/hourly-fact-sync.mjs';
-import { readCumulativeSpendFacts } from '../rpa/cumulative-spend.mjs';
 
 const options = Object.fromEntries(process.argv.slice(2).map(arg => {
   const match = /^--([a-z-]+)=(.*)$/.exec(arg);
@@ -14,7 +13,7 @@ const options = Object.fromEntries(process.argv.slice(2).map(arg => {
 if (options.execute !== 'true' || !options.since ||
     (options.typed !== undefined && options.typed !== 'true') ||
     Object.keys(options).some(key => !['execute', 'since', 'data-dir', 'limit', 'typed'].includes(key)))
-  throw new Error('需显式指定 --execute=true 与 --since=ISO；本入口不自动同步或回填');
+  throw new Error('需显式指定 --execute=true 与 --since=ISO；默认使用小时事实表 v1');
 const root = options['data-dir'] || rpaDataRoot();
 if (!path.isAbsolute(root) || !fs.existsSync(path.join(root, 'data.sqlite')))
   throw new Error('小时事实本地数据目录无效');
@@ -32,7 +31,6 @@ const source = {
     const row = db.prepare('SELECT json FROM rooms WHERE account=? AND id=?').get(account, room);
     return row ? JSON.parse(row.json) : null;
   },
-  cumulativeSpendFacts: (account, since) => readCumulativeSpendFacts(db, account, since),
 };
 let sync;
 try {

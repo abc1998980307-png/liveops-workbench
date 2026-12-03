@@ -13,11 +13,9 @@ def hourly_fact_status(root, now_ms=None):
               "mode": "manual_only", "schemaVersion": None, "delivered": 0, "pending": 0, "deferred": 0,
               "lastSuccess": None, "nextRetry": None, "error": None}
     try:
-        typed = root / "hourly-fact-table-v2.json"
-        if typed.exists() or typed.is_symlink():
-            location, name, version = typed, "小时事实表（数字日期）", 2
-        else:
-            location, name, version = root / "hourly-fact-table.json", "小时事实表", 1
+        location, name, version = root / "hourly-fact-table.json", "小时事实表", 1
+        if not location.exists() and not location.is_symlink():
+            location, name, version = root / "hourly-fact-table-v2.json", "小时事实表（数字日期）", 2
             if not location.exists() and not location.is_symlink():
                 return result
         if location.is_symlink() or not location.is_file() or location.stat().st_size > 4096:

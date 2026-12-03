@@ -2,8 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FeishuClient, FeishuError } from './feishu.mjs';
+import { METRICS } from './model.mjs';
 import { CUMULATIVE_GRAIN, CUMULATIVE_SOURCE, CUMULATIVE_VERSION, CUMULATIVE_ZONE, MAX_WINDOW_DRIFT_MS,
-  exactInstant, windowKindFor } from './cumulative-spend.mjs';
+  SNAPSHOT_SOURCE, exactInstant, windowKindFor } from './cumulative-spend.mjs';
 
 export const FACT_TABLE_NAME = '小时事实表';
 export const TYPED_FACT_TABLE_NAME = '小时事实表（数字日期）';
@@ -31,8 +32,10 @@ export const FACT_FIELDS = [
 ];
 const DELTA_TYPES = Object.freeze({ 推导方式: 1, 千川账户稳定键: 1, 累计口径稳定键: 1, 窗口类型: 1,
   [DELTA_START_FIELD]: 5, [DELTA_END_FIELD]: 5, [DELTA_VALUE_FIELD]: 2 });
-export const TYPED_FACT_FIELDS = [...FACT_FIELDS, ...Object.keys(DELTA_TYPES)];
-export const FACT_NUMBER_FIELDS = Object.freeze([...Object.values(FACT_METRICS).map(([name]) => name), DELTA_VALUE_FIELD]);
+export const CUMULATIVE_VALUE_FIELD = '累计原值';
+export const CUMULATIVE_FIELDS = ['账号名称', CUMULATIVE_VALUE_FIELD, '累计可见文本', '累计单位', '累计指标'];
+export const TYPED_FACT_FIELDS = [...FACT_FIELDS, ...Object.keys(DELTA_TYPES), ...CUMULATIVE_FIELDS];
+export const FACT_NUMBER_FIELDS = Object.freeze([...Object.values(FACT_METRICS).map(([name]) => name), DELTA_VALUE_FIELD, CUMULATIVE_VALUE_FIELD]);
 export const FACT_DATE_FIELDS = Object.freeze(['小时开始（北京时间）', '小时结束（北京时间）', '采样时间',
   DELTA_START_FIELD, DELTA_END_FIELD]);
 const ID = /^[A-Za-z0-9_-]+$/;
@@ -114,17 +117,79 @@ export function deltaFactFields(accountUid, row) {
   };
 }
 
+export function qianchuanCumulativeOriginal(row) {
+  if (row.source !== SNAPSHOT_SOURCE || row.error || !exactInstant(row.sampledAt) ||
+      !/^session:[a-f0-9]{24}$/.test(row.sessionKey) ||
+      !/^advertiser:[a-f0-9]{24}$/.test(row.advertiserKey) ||
+      !/^scope:[a-f0-9]{24}$/.test(row.scopeKey) || row.metricKey !== 'stat_cost' ||
+      row.unit !== '元' || typeof row.amount !== 'string' || !/^[0-9]+(?:\.[0-9]{1,2})?$/.test(row.amount) ||
+      !Number.isSafeInteger(row.cents) || row.cents < 0 || Math.round(Number(row.amount) * 100) !== row.cents ||
+      typeof row.display !== 'string' || !/^[¥￥]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*元?$/.test(row.display.trim()) ||
+      Number(row.display.replace(/[¥￥,\s元]/g, '')) !== Number(row.amount) ||
+      !/^[a-z][a-z0-9_-]{1,79}$/.test(row.scope || '') ||
+      row.scopeKey !== `scope:${crypto.createHash('sha256').update(row.scope).digest('hex').slice(0, 24)}` ||
+      row.timeZone !== CUMULATIVE_ZONE ||
+      !['live', 'ended'].includes(row.streamState))
+    return null;
+  return { value: row.amount, display: row.display, unit: row.unit, sampledAt: row.sampledAt,
+    source: row.source, scope: row.scopeKey, advertiserKey: row.advertiserKey, streamState: row.streamState };
+}
+
+const COMPASS_ORIGINAL_SOURCE = '电商罗盘场次快照';
+const COMPASS_ORIGINAL_SCOPE = '罗盘场次实时面板';
+const CUMULATIVE_VERSION_FIELD = 'hourly_cumulative_v1';
+const CUMULATIVE_METRIC_COLUMNS = METRICS.filter(([key]) => Object.hasOwn(FACT_METRICS, key));
+export const cumulativeFactHour = sampledAt => Math.floor(Date.parse(sampledAt) / HOUR_MS) * HOUR_MS;
+
+export function compassCumulativeOriginals(snapshot, room) {
+  const metrics = {};
+  const compass = (value, display, unit, sampledAt = snapshot.time) =>
+    ({ value, display, unit, sampledAt, source: COMPASS_ORIGINAL_SOURCE, scope: COMPASS_ORIGINAL_SCOPE });
+  if (snapshot.endpoints?.base?.ok === true || snapshot.endpoints?.core?.ok === true) {
+    for (const [key] of METRICS) {
+      const metric = snapshot.metrics?.find(item => item.key === key);
+      if (typeof metric?.display !== 'string' || !metric.display.trim() || metric.display === '—') continue;
+      metrics[key] = compass(Number.isFinite(metric.value) ? metric.value : null, metric.display, metric.unit || '');
+    }
+  }
+  if (snapshot.endpoints?.products?.ok === true && Array.isArray(snapshot.products)) {
+    metrics.product_count = compass(snapshot.products.length, String(snapshot.products.length), '个');
+  }
+  const spend = snapshot.spendReconciliation?.compass;
+  if (spend?.roomId === room.id && typeof spend.amount === 'string' && /^\d+(?:\.\d+)?$/.test(spend.amount) &&
+      typeof spend.display === 'string' && spend.display.trim() && typeof spend.unit === 'string' && spend.unit.trim() &&
+      exactInstant(spend.time) && spend.time <= snapshot.time) {
+    metrics.compass_spend = compass(spend.amount, spend.display, spend.unit, spend.time);
+  }
+  return metrics;
+}
+
+export function cumulativeFactFields(account, sessionKey, snapshot, metrics) {
+  const accountKey = accountStableKey(account.uid);
+  const hour = cumulativeFactHour(snapshot.time);
+  const hourStart = shanghaiWindow(hour).slice(0, 19), hourEnd = shanghaiWindow(hour + HOUR_MS).slice(0, 19);
+  return {
+    同步键: JSON.stringify([accountKey, CUMULATIVE_VERSION_FIELD, sessionKey, hourStart]),
+    账号稳定键: accountKey, 平台: '电商罗盘', 场次稳定键: sessionKey,
+    '小时开始（北京时间）': hourStart, '小时结束（北京时间）': hourEnd,
+    版本: CUMULATIVE_VERSION_FIELD, 来源: COMPASS_ORIGINAL_SOURCE, 粒度: '每小时累计原值',
+    采集状态: '已读取', 同步状态: '已同步', 采样时间: snapshot.time,
+    ...Object.fromEntries(CUMULATIVE_METRIC_COLUMNS.map(([key]) => [FACT_METRICS[key][0], metrics[key]?.value ?? ''])),
+    指标可信性: JSON.stringify({ accountName: account.name, streamState: snapshot.state, metrics }),
+  };
+}
+
 function expectedType(name) {
   return FACT_NUMBER_FIELDS.includes(name) ? 2 : FACT_DATE_FIELDS.includes(name) ? 5 : 1;
 }
 
-export function factSchemaTypes(fields, { requireDelta = false } = {}) {
+export function factSchemaTypes(fields, { requireDelta = false, names } = {}) {
   const types = {};
-  for (const name of requireDelta ? TYPED_FACT_FIELDS : FACT_FIELDS) {
+  for (const name of names ?? (requireDelta ? TYPED_FACT_FIELDS : FACT_FIELDS)) {
     const found = fields.filter(field => field.field_name === name);
     const allowed = requireDelta ? [expectedType(name)] : [1, expectedType(name)];
     if (found.length !== 1 || !allowed.includes(found[0].type))
-      throw new FeishuError('小时事实表字段缺失、重复或类型不适配，已停止写入');
+      throw new FeishuError(`小时事实表字段「${name}」缺失、重复或类型不适配，已停止写入`);
     types[name] = found[0].type;
   }
   return types;

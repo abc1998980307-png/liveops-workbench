@@ -1,14 +1,17 @@
 import crypto from 'node:crypto';
 import { METRICS } from './model.mjs';
 import { reconcileSpend } from './spend-reconciliation.mjs';
-import { REVIEW_FIELDS, reviewRows } from './hourly-review.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { HourlyFactSync, prepareFactRows, factDestination } from './hourly-fact-sync.mjs';
+import { exactInstant } from './cumulative-spend.mjs';
 
 const API = 'https://open.feishu.cn/open-apis';
 export const HISTORY_FIELDS = ['历史报表时间', '历史报表状态', '历史结算有效成交金额', '历史结算有效成交订单量', '历史进入直播间人数', '历史指标原值', '历史接口状态'];
 export const SPEND_FIELDS = ['罗盘消耗', '千川消耗', '对账状态', '对账说明', '罗盘采样时间', '千川采样时间'];
 export const FEISHU_FIELDS = ['同步键', '账号', '账号ID', '直播间ID', '直播标题', '直播状态', '采样时间', '采集状态', ...METRICS.map(([, label]) => label), '指标原值', '商品数量', '商品明细', ...SPEND_FIELDS, ...HISTORY_FIELDS];
 const ID = /^[A-Za-z0-9_-]+$/;
-const REVIEW_TARGET = '雪梨老师阅读100篇';
 
 export function parseBitableUrl(input) {
   let url;
@@ -230,19 +233,28 @@ export class FeishuSync {
         AND (a.version IS NOT NULL OR d.version IS NULL OR d.version<>json_extract(h.json,'$.retrievedAt'))
       ORDER BY h.account,h.room LIMIT ?`).all(this.destination(), this.destination(), JSON.stringify(this.config.accountIds), limit);
   }
+  hourlyDelivery() {
+    if (!this.store.root) return { ready: false, keys: new Set() };
+    let cache;
+    try {
+      const config = factDestination(this.store.root, this.store);
+      const destination = config.appToken + ':' + config.tableId;
+      const file = path.join(this.store.root, 'hourly-fact-delivery.sqlite');
+      if (!fs.existsSync(file)) return { ready: true, keys: new Set() };
+      cache = new DatabaseSync(file, { readOnly: true });
+      return { ready: true, keys: new Set(cache.prepare("SELECT key FROM delivery WHERE destination=? AND json_extract(fields,'$.版本')='hourly_cumulative_v1'")
+        .all(destination).map(row => row.key)) };
+    } catch { return { ready: false, keys: new Set() }; }
+    finally { cache?.close(); }
+  }
   pendingHourly(limit = 1000) {
-    if (!this.destination() || !this.config.accountIds?.length) return [];
-    if (this.store.targetName() !== REVIEW_TARGET) return [];
-    const selected = this.config.accountIds.filter(id => this.store.account(id).name === REVIEW_TARGET);
-    if (selected.length !== 1) return [];
-    const saved = this.db.prepare(`SELECT h.json FROM hourly_metrics h
-      WHERE h.account IN (SELECT value FROM json_each(?)) ORDER BY h.hour_start,h.key`)
-      .all(JSON.stringify(selected)).map(row => JSON.parse(row.json));
-    const delivered = new Map(this.db.prepare('SELECT key,fields FROM feishu_review_delivery WHERE destination=?')
-      .all(this.destination()).map(row => [row.key, row.fields]));
-    return reviewRows(saved, this.now()).filter(row => {
-      return !delivered.has(row.key) || delivered.get(row.key) !== JSON.stringify(row.fields);
-    }).slice(0, limit);
+    if (!exactInstant(this.config.hourlySince) || !this.config.accountIds?.length) return [];
+    const delivery = this.hourlyDelivery();
+    if (!delivery.ready) return [];
+    try {
+      return prepareFactRows(this.store, this.config.hourlySince)
+        .filter(row => !delivery.keys.has(row.key)).slice(0, limit);
+    } catch { return []; }
   }
   state() {
     const c = this.config;
@@ -255,9 +267,10 @@ export class FeishuSync {
       historyEnabled: c.historyEnabled === true, historyPending: this.pendingHistory().length,
       historySynced: this.destination() ? this.db.prepare('SELECT COUNT(*) AS n FROM feishu_history_delivery WHERE destination=?').get(this.destination()).n : 0,
       hourlyPending: this.pendingHourly().length,
-      hourlySynced: this.destination() ? this.db.prepare('SELECT COUNT(*) AS n FROM feishu_review_delivery WHERE destination=?').get(this.destination()).n : 0,
-      hourlyTableReady: Boolean(c.reviewTableId),
-      hourlyStorage: c.reviewTableId ? '小时复盘宽表' : '待创建',
+      hourlySynced: this.hourlyDelivery().keys.size,
+      hourlyTableReady: this.hourlyDelivery().ready,
+      hourlyStorage: this.hourlyDelivery().ready ? '小时事实表（累计原值）' : '待配置',
+      hourlySince: c.hourlySince || null,
       fields: FEISHU_FIELDS, missingFields: c.missingFields || [],
       accountIds: c.accountIds || [], accounts: this.store.accounts().map(({ id, name, label }) => ({ id, name, label })),
     };
@@ -272,8 +285,12 @@ export class FeishuSync {
     if (!appSecret || appSecret.length > 256 || /\s/.test(appSecret)) throw new Error('请在本机填写该应用的 App Secret');
     const accountIds = args.accountIds ?? this.store.accounts().map(a => a.id);
     if (!Array.isArray(accountIds) || !accountIds.length || accountIds.some(id => typeof id !== 'string' || !this.store.accounts().some(a => a.id === id))) throw new Error('请至少选择一个已连接的罗盘账号');
+    const hourlySince = args.hourlySince === undefined ? this.config.hourlySince : args.hourlySince;
+    if (hourlySince != null && !exactInstant(hourlySince)) throw new Error('小时累计原值需明确的 ISO 采样起点');
+    const hourlySinceAccountId = args.hourlySince === undefined ? this.config.hourlySinceAccountId : null;
     this.config = { ...parsed, appId, appSecret, accountIds: [...new Set(accountIds)], enabled: false,
-      historyEnabled: false, verified: false, error: null };
+      historyEnabled: false, verified: false, error: null, hourlySince: hourlySince ?? null,
+      ...(hourlySinceAccountId != null ? { hourlySinceAccountId } : {}) };
     this.client = null; this.persist();
     return this.state();
   }
@@ -384,60 +401,17 @@ export class FeishuSync {
     if (manual || this.config.enabled) await this.syncHourly(client, active);
     this.config.error = null; this.config.failures = 0; this.config.nextRetry = 0; this.persist();
   }
-  async hourlyClient(client, active) {
-    const route = `/bitable/v1/apps/${this.config.appToken}/tables`;
-    const items = []; let cursor = '';
-    for (let page = 0; page < 20; page++) {
-      const data = await client.request(`${route}?page_size=100${cursor ? '&page_token=' + encodeURIComponent(cursor) : ''}`);
-      if (!Array.isArray(data.items)) throw new FeishuError('小时复盘表列表格式异常');
-      items.push(...data.items);
-      if (!data.has_more) break;
-      if (!data.page_token || data.page_token === cursor || page === 19) throw new FeishuError('无法完整核对小时复盘数据表列表');
-      cursor = data.page_token;
-    }
-    const existing = items.filter(item => item.name === '小时复盘');
-    if (existing.length > 1) throw new FeishuError('发现多个同名小时复盘表，请先确认目标表');
-    let tableId = existing[0]?.table_id;
-    if (this.config.reviewTableId && tableId && this.config.reviewTableId !== tableId)
-      throw new FeishuError('小时复盘表身份发生变化，已停止写入');
-    if (!tableId && this.config.reviewTableId) throw new FeishuError('已配置的小时复盘表不在当前应用中');
-    if (!tableId && active()) {
-      const created = await client.request(route, { method: 'POST', body: { table: { name: '小时复盘',
-        default_view_name: '今日按小时', fields: [{ field_name: '同步键', type: 1 }] } } });
-      tableId = created.table_id || created.table?.table_id;
-    }
-    if (!tableId || !ID.test(tableId)) throw new FeishuError('小时复盘表创建响应无效');
-    this.config.reviewTableId = tableId; this.persist();
-    return new FeishuClient({ ...this.config, tableId }, client.fetcher);
+  resumedHourlyPending() {
+    return this.config.hourlySinceAccountId != null && this.pendingHourly(1).length > 0;
   }
   async syncHourly(client, active) {
-    const pending = this.pendingHourly(20);
-    if (!pending.length || !active()) return;
-    const hourly = await this.hourlyClient(client, active);
-    await hourly.schema(true, active, REVIEW_FIELDS);
-    for (const row of pending) {
-      if (!active()) break;
-      let attempt = this.db.prepare('SELECT * FROM feishu_review_attempt WHERE destination=? AND key=?').get(this.destination(), row.key);
-      if (!attempt) {
-        attempt = { sampled_at: row.sampledAt, fields: JSON.stringify(row.fields), token: crypto.randomUUID() };
-        this.db.prepare('INSERT INTO feishu_review_attempt VALUES (?,?,?,?,?)').run(this.destination(), row.key, attempt.sampled_at, attempt.token, attempt.fields);
-      }
-      const fields = JSON.parse(attempt.fields);
-      const delivered = this.db.prepare('SELECT fields FROM feishu_review_delivery WHERE destination=? AND key=?')
-        .get(this.destination(), row.key);
-      const previousFields = delivered?.fields ? JSON.parse(delivered.fields) : null;
-      const record = await hourly.upsert(row.key, fields, attempt.token, active, true, previousFields);
-      if (!record) break;
-      const time = new Date(this.now()).toISOString();
-      this.db.exec('BEGIN');
-      try {
-        this.db.prepare(`INSERT INTO feishu_review_delivery (destination,key,sampled_at,record,time,fields) VALUES (?,?,?,?,?,?) ON CONFLICT(destination,key)
-          DO UPDATE SET sampled_at=excluded.sampled_at,record=excluded.record,time=excluded.time,fields=excluded.fields`).run(this.destination(), row.key, attempt.sampled_at, record, time, attempt.fields);
-        this.db.prepare('DELETE FROM feishu_review_attempt WHERE destination=? AND key=?').run(this.destination(), row.key);
-        this.db.exec('COMMIT');
-      } catch (error) { this.db.exec('ROLLBACK'); throw error; }
-      this.config.lastSuccess = time;
-    }
+    if (!active() || (this.config.latestResumeAfter != null ? !this.resumedHourlyPending() : !this.pendingHourly(1).length)) return;
+    const writer = new HourlyFactSync(this.store.root, this.store, {
+      fetcher: client.fetcher, now: this.now,
+    });
+    try {
+      await writer.sync({ since: this.config.hourlySince, limit: 20, active });
+    } finally { writer.close(); }
   }
   syncReviewOnly() { const version = this.pauseVersion; return this.launch(() => this.runReviewOnly(version)); }
   async runReviewOnly(version) {

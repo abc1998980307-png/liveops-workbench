@@ -4,360 +4,447 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../rpa/store.mjs';
-import { compassHourlyRows, qianchuanHourlyRows } from '../rpa/hourly.mjs';
-import { FACT_FIELDS, TYPED_FACT_FIELDS, TYPED_FACT_TABLE_NAME, FACT_NUMBER_FIELDS, FACT_DATE_FIELDS,
-  DELTA_VALUE_FIELD, DELTA_START_FIELD, DELTA_END_FIELD, encodeFactFields, factDashboardSpec,
-  factSchemaTypes, saveFactLocation } from '../rpa/hourly-fact.mjs';
+import { FeishuSync, FeishuClient, FEISHU_FIELDS } from '../rpa/feishu.mjs';
+import { FACT_DATE_FIELDS, FACT_FIELDS, FACT_NUMBER_FIELDS, saveFactLocation } from '../rpa/hourly-fact.mjs';
 import { HourlyFactSync, prepareFactRows } from '../rpa/hourly-fact-sync.mjs';
-import { CUMULATIVE_SOURCE } from '../rpa/cumulative-spend.mjs';
+import { reconcileSpend } from '../rpa/spend-reconciliation.mjs';
 
-const target = '雪梨老师阅读100篇';
-const since = '2026-11-17T00:00:00.000Z';
-const sampledAt = '2026-11-17T03:01:00.000Z';
-const account = { id: 'synthetic-account', uid: '100000000000001', name: target,
-  observedName: target, observedUidMatchesStored: true, verifiedAt: sampledAt };
-const room = { id: 'synthetic-room', startedAt: '2026-11-17 10:00:00', state: 'live' };
-const reply = data => ({ ok: true, status: 200, json: async () => ({ code: 0, data }) });
+const since = '2026-11-30T00:00:00.000Z';
+const firstAt = '2026-11-30T01:17:00.000Z', secondAt = '2026-11-30T02:18:00.000Z';
+const account = { id: '3385a016-82a5-4438-ab2e-cb0abbfeea9b', uid: '960320393707584', name: '麦奇说-同步背单词',
+  observedName: '麦奇说-同步背单词', observedUidMatchesStored: true, verifiedAt: since, state: 'paused' };
+const room = { id: '20001', state: 'live' };
+const sessionKey = `compass:${account.uid}:${room.id}`;
+const fields = (names, types = {}) => names.map(field_name => ({ field_name, type: types[field_name] ?? 1 }));
+const textSegments = text => [{ text: text.slice(0, 3), type: 'text' }, { text: '', type: 'text' },
+  { text: text.slice(3), type: 'text' }];
+const originals = fields => JSON.parse(fields['指标可信性']);
+const response = data => ({ ok: true, status: 200, json: async () => ({ code: 0, data }) });
 
-function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'liveops-fact-sync-'));
-  const store = new Store(root);
-  store.save(account); store.setTargetName(target); store.saveRoom(account.id, room);
-  store.db.exec('CREATE TABLE feishu_config (id INTEGER PRIMARY KEY, json TEXT NOT NULL)');
-  store.db.prepare('INSERT INTO feishu_config VALUES (1,?)').run(JSON.stringify({ appId: 'cli_synthetic',
-    appSecret: 'synthetic-secret', appToken: 'appSynthetic', tableId: 'tblOld' }));
-  saveFactLocation(path.join(root, 'hourly-fact-table.json'), 'appSynthetic', 'tblFact');
-  saveFactLocation(path.join(root, 'hourly-fact-table-v2.json'), 'appSynthetic', 'tblTyped', { typed: true });
-  const close = () => { store.close(); fs.rmSync(root, { recursive: true, force: true }); };
-  return { root, store, close };
-}
-
-function official(value, time = sampledAt) {
-  return qianchuanHourlyRows({ status_code: 0, data: { StatsData: { Rows: [{
-    Dimensions: { room_id: { Value: room.id }, stat_time_hour: { ValueStr: '2026-11-17 10:00:00' } },
-    Metrics: { stat_cost: { Value: value, ValueStr: value.toFixed(2) } },
-  }] } } }, account, room, time);
-}
-
-function delta(store, { local = account, advertiserId = '9000001', start = '2026-11-17T02:01:00.123Z',
-  end = '2026-11-17T03:02:00.456Z', endValue = '13.20' } = {}) {
-  const sample = (sampledAt, amount) => ({ accountVerified: true, roomId: room.id, sampledAt, amount,
-    unit: '元', scope: 'synthetic-cumulative', streamState: 'live' });
-  assert.equal(store.saveCumulativeSpend(local.id, room.id, advertiserId, sample(start, '13.20')).status, 'baseline');
-  const result = store.saveCumulativeSpend(local.id, room.id, advertiserId, sample(end, endValue));
-  assert.equal(result.status, 'derived');
-  return result.fact;
-}
-
-const typedSchema = (overrides = {}) => TYPED_FACT_FIELDS.map(field_name => ({ field_name, type:
-  overrides[field_name] ?? (FACT_NUMBER_FIELDS.includes(field_name) ? 2 : FACT_DATE_FIELDS.includes(field_name) ? 5 : 1) }));
-
-function syntheticApi({ deny = false, lose = false, loseUpdate = false, duplicate = false, wrongTable = false,
-  fieldTypes = {}, typed = false } = {}) {
-  const records = new Map(); const calls = [];
-  let lost = lose, updateLost = loseUpdate;
+function api() {
+  const remote = new Map(), calls = [];
+  const state = { lose: false, fail: false, duplicate: false, hourlyFields: [...FACT_FIELDS],
+    hourlyTypes: {}, searchFields: null, onSearch: null };
   const fetcher = async (url, request) => {
-    const parsed = new URL(url), route = parsed.pathname;
-    const body = request.body ? JSON.parse(request.body) : null;
-    calls.push({ route, method: request.method, token: parsed.searchParams.get('client_token') });
-    if (route.endsWith('/oauth/v3/token'))
-      return { ok: true, status: 200, json: async () => ({ code: 0, access_token: 'synthetic-token', expires_in: 7200 }) };
-    if (route.endsWith('/tables')) return reply({ items: [{ name: '旧宽表', table_id: 'tblOld' },
-      { name: wrongTable && !typed ? '其他合成表' : '小时事实表', table_id: 'tblFact' },
-      { name: wrongTable && typed ? '其他合成表' : TYPED_FACT_TABLE_NAME, table_id: 'tblTyped' }], has_more: false });
-    if (route.endsWith('/fields')) return reply({ items: route.includes('/tblTyped/') ? typedSchema(fieldTypes) :
-      FACT_FIELDS.map(field_name => ({ field_name, type: fieldTypes[field_name] || 1 })), has_more: false });
+    const route = new URL(url).pathname, body = request.body && JSON.parse(request.body);
+    const table = route.match(/\/tables\/([^/]+)/)?.[1];
+    calls.push({ route, method: request.method, body, token: new URL(url).searchParams.get('client_token') });
+    if (route.endsWith('/oauth/v3/token')) return { ok: true, status: 200,
+      json: async () => ({ code: 0, access_token: 'fixture-token', expires_in: 7200 }) };
+    if (route.endsWith('/tables')) return response({ items: [
+      { name: '小时事实表', table_id: 'tblHourly' }, { name: '场次累计', table_id: 'tblSession' },
+    ], has_more: false });
+    if (route.endsWith('/fields')) {
+      assert.equal(request.method, 'GET', 'sync must never create fields');
+      return response({ items: table === 'tblSession' ? fields(FEISHU_FIELDS)
+        : fields(state.hourlyFields, state.hourlyTypes), has_more: false });
+    }
     if (route.endsWith('/records/search')) {
+      state.onSearch?.();
       const key = body.filter.conditions[0].value[0];
-      const found = [...records.values()].filter(item => item.fields['同步键'] === key);
-      return reply({ items: duplicate && found.length ? [found[0], { ...found[0], record_id: 'recDuplicate' }] : found,
-        has_more: false });
+      const found = [...remote.values()].filter(item => item.table === table && item.fields.同步键 === key)
+        .map(item => state.searchFields && table === 'tblHourly'
+          ? { ...item, fields: state.searchFields(structuredClone(item.fields)) } : item);
+      return response({ items: state.duplicate && found.length ? [...found, found[0]] : found, has_more: false });
     }
     if (route.includes('/records')) {
-      if (deny) return { ok: false, status: 403, json: async () => ({ code: 1254302, msg: 'synthetic-secret' }) };
-      const recordId = request.method === 'PUT' ? route.split('/').at(-1) : `recSynthetic${records.size}`;
-      const record = { record_id: recordId, fields: body.fields };
-      records.set(recordId, record);
-      if (lost) { lost = false; throw new Error('synthetic lost response'); }
-      if (request.method === 'PUT' && updateLost) {
-        updateLost = false; throw new Error('synthetic lost update response');
-      }
-      return reply({ record });
+      if (state.fail) throw new Error('fixture network failure');
+      assert.ok(Object.entries(body.fields).every(([name, value]) => {
+        const type = table === 'tblSession' ? 1 : state.hourlyTypes[name] ?? 1;
+        return (table === 'tblSession' ? FEISHU_FIELDS : state.hourlyFields).includes(name) &&
+          (type === 1 ? typeof value === 'string' : value === null || typeof value === 'number');
+      }), 'writes must match existing column types');
+      const record_id = request.method === 'PUT' ? route.split('/').at(-1) : 'recFixture' + remote.size;
+      const old = remote.get(record_id);
+      const record = { table, record_id, fields: { ...old?.fields, ...body.fields } };
+      remote.set(record_id, record);
+      if (state.lose) { state.lose = false; throw new Error('fixture lost response'); }
+      return response({ record });
     }
-    throw new Error('unexpected synthetic endpoint');
+    throw new Error('Unexpected fixture route');
   };
-  return { fetcher, records, calls };
+  return { state, remote, calls, fetcher };
 }
 
-test('source mapping preserves zero, missing, snapshots and official hourly evidence', () => {
-  const f = fixture();
-  try {
-    f.store.saveHourly(compassHourlyRows(account, room, { state: 'live', metrics: [
-      { key: 'pay_ucnt', value: 0, unit: '人' }, { key: 'pay_amt', value: null, unit: '元' },
-    ] }, sampledAt));
-    f.store.saveHourly(official(0));
-    const prepared = prepareFactRows(f.store, since);
-    assert.equal(prepared.length, 2);
-    const snapshot = prepared.find(item => item.fields.平台 === '电商罗盘').fields;
-    const hourly = prepared.find(item => item.fields.平台 === '巨量千川').fields;
-    assert.equal(snapshot['边界快照·支付人数'], '0');
-    assert.equal(snapshot['边界快照·成交金额'], '');
-    assert.equal(hourly['官方小时消耗（元）'], '0');
-    assert.equal(snapshot['官方小时消耗（元）'], '');
-    assert.equal(hourly['边界快照·支付人数'], '');
-    assert.notEqual(snapshot['同步键'], hourly['同步键']);
-    assert.equal(JSON.parse(snapshot['指标可信性']).pay_amt.status, '缺失');
-    assert.equal(JSON.parse(hourly['指标可信性']).stat_cost.pagination, '单页已核验');
-    assert.match(JSON.parse(hourly['指标可信性']).stat_cost.accountBinding, /未证明/);
-    assert.throws(() => prepareFactRows(f.store, ''), /采样起点/);
-    assert.equal(prepareFactRows(f.store, '2026-11-17T03:00:00.000Z').length, 0);
-    f.store.save({ ...account, observedUidMatchesStored: false });
-    assert.throws(() => prepareFactRows(f.store, since), /账号映射未经核验/);
-  } finally { f.close(); }
+const compassMetrics = [
+  ['online_user_cnt', '在线人数', 1200, '1,200', '人'],
+  ['pay_ucnt', '支付人数', 32, '32', '人'],
+  ['pay_amt', '成交金额', 1234.5, '1,234.50', '元'],
+  ['pay_combo_cnt', '成交订单', 35, '35', '单'],
+  ['gpm', '千次观看成交额', 500.02, '500.02', '元'],
+  ['watch_pay_ucnt_ratio', '观看支付转化', 0.0625, '6.25', '%'],
+  ['avg_watch_duration', '平均观看时长', 41, '41', '秒'],
+  ['follow_anchor_ucnt', '新增关注', 0, '0', '人'],
+];
+
+function fixture(t, { hourlySince = since, target = account.name } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hourly-original-fixture-'));
+  const store = new Store(root), remote = api();
+  store.save({ ...account, name: target, observedName: target });
+  store.setTargetName(target); store.saveRoom(account.id, room);
+  const sync = new FeishuSync(store, { clientFactory: config => new FeishuClient(config, remote.fetcher) });
+  sync.configure({ url: 'https://fixture.feishu.cn/base/appFixture?table=tblSession',
+    appId: 'cli_fixture', appSecret: 'fixture-secret', accountIds: [account.id], hourlySince });
+  saveFactLocation(path.join(root, 'hourly-fact-table.json'), 'appFixture', 'tblHourly');
+  let clock = Date.parse(secondAt);
+  const writers = [];
+  const writer = () => {
+    const result = new HourlyFactSync(root, store, { fetcher: remote.fetcher, now: () => clock });
+    writers.push(result); return result;
+  };
+  const sample = (at, amount, extra = {}) => store.saveCumulativeSpend(account.id, room.id, '30001', {
+    accountVerified: true, roomId: room.id, streamState: 'live', scope: 'fixture-visible-room-total',
+    amount, display: amount, unit: '元', sampledAt: at, ...extra,
+  });
+  const saveSnapshot = (time, { metrics, products, state, endpoints, spendReconciliation, ...overrides } = {}) => {
+    const sampledAt = new Date(Date.parse(time) - 2000).toISOString();
+    const snapshot = {
+      state: state ?? 'live',
+      metrics: metrics ?? compassMetrics.map(([key, label, value, display, unit]) => ({ key, label, value, display, unit })),
+      products: products ?? [{ id: '40001' }, { id: '40002' }],
+      endpoints: endpoints ?? { base: { ok: true }, core: { ok: true }, products: { ok: true } },
+      spendReconciliation: spendReconciliation === undefined
+        ? reconcileSpend(room.id, { roomId: room.id, amount: '34.50', unit: '元', sampledAt }, null)
+        : spendReconciliation,
+      ...overrides,
+    };
+    store.db.prepare('INSERT INTO snapshots(account,room,time,json,raw) VALUES (?,?,?,?,?)')
+      .run(account.id, room.id, time, JSON.stringify(snapshot), '{}');
+    return snapshot;
+  };
+  t.after(async () => {
+    await sync.close();
+    writers.forEach(item => item.close());
+    store.close(); fs.rmSync(root, { recursive: true, force: true });
+  });
+  return { root, store, sync, remote, writer, sample, saveSnapshot, advance: () => { clock += 3600000; } };
+}
+
+test('product sync appends two hourly originals for the current account while retaining one session row', async t => {
+  const f = fixture(t);
+  f.remote.remote.set('recExistingSession', { table: 'tblSession', record_id: 'recExistingSession',
+    fields: { 同步键: sessionKey, 在线人数: 'old' } });
+  assert.equal(f.sample('2026-11-30T01:16:59.000Z', null, { ok: false, error: 'room_mismatch' }).status, 'read_failed');
+  const firstSnapshot = f.saveSnapshot(firstAt);
+  f.sync.sync(); await f.sync.busy;
+  assert.equal(f.sync.state().error, null);
+  const firstHourly = [...f.remote.remote.values()].find(row => row.table === 'tblHourly');
+  const firstJson = JSON.stringify(firstHourly);
+  const secondSnapshot = f.saveSnapshot(secondAt, {
+    metrics: firstSnapshot.metrics.map(metric => metric.key === 'online_user_cnt'
+      ? { ...metric, value: 1350, display: '1,350' } : metric),
+  });
+  f.sync.sync(); await f.sync.busy;
+  assert.equal(f.sync.state().error, null);
+  const hours = [...f.remote.remote.values()].filter(row => row.table === 'tblHourly');
+  assert.equal(hours.length, 2);
+  const sessionRows = [...f.remote.remote.values()].filter(row => row.table === 'tblSession');
+  assert.deepEqual(sessionRows.map(row => [row.record_id, row.fields.同步键, row.fields.在线人数]),
+    [['recExistingSession', sessionKey, '1,350 人']]);
+  assert.equal(sessionRows[0].fields['罗盘消耗'], '34.50 元');
+  assert.equal(sessionRows[0].fields['千川消耗'], '');
+  assert.equal(f.remote.calls.filter(call => call.route.endsWith('/tblSession/records/recExistingSession') &&
+    call.method === 'PUT').length, 2);
+  assert.equal(JSON.stringify(f.remote.remote.get(firstHourly.record_id)), firstJson);
+  assert.deepEqual(hours.map(row => row.fields['小时开始（北京时间）']), ['2026-11-30 09:00:00', '2026-11-30 10:00:00']);
+  assert.deepEqual(hours.map(row => row.fields['小时结束（北京时间）']), ['2026-11-30 10:00:00', '2026-11-30 11:00:00']);
+  assert.deepEqual(hours.map(row => row.fields['边界快照·在线人数']), ['1200', '1350']);
+  assert.deepEqual(hours.map(row => row.fields['采样时间']), [firstAt, secondAt]);
+  const capture = ({ value, display, unit, sampledAt }) => ({ value, display, unit, sampledAt });
+  for (const [index, snapshot] of [firstSnapshot, secondSnapshot].entries()) {
+    const { accountName, metrics } = originals(hours[index].fields);
+    assert.equal(accountName, account.name);
+    const sampledAt = [firstAt, secondAt][index];
+    for (const { key, value, display, unit } of snapshot.metrics)
+      assert.deepEqual(capture(metrics[key]), { value, display, unit, sampledAt }, key);
+    assert.equal(metrics.product_count.value, snapshot.products.length);
+    assert.equal(metrics.product_count.display, String(snapshot.products.length));
+    assert.equal(typeof metrics.product_count.unit, 'string');
+    assert.equal(metrics.product_count.sampledAt, sampledAt);
+    const spend = snapshot.spendReconciliation.compass;
+    assert.deepEqual(capture(metrics.compass_spend), { value: spend.amount, display: spend.display,
+      unit: spend.unit, sampledAt: spend.time });
+    assert.equal(metrics.qianchuan_spend, undefined);
+    assert.ok(!hours[index].fields['官方小时消耗（元）']);
+  }
+  assert.ok(hours.every(row => !Object.keys(row.fields).some(key => /差值|增长|变化|上一小时/.test(key))));
+  assert.ok(hours.every(row => !/room_mismatch|累计快照差值/.test(row.fields['指标可信性'])));
+  assert.deepEqual(f.store.cumulativeSpendFacts(account.id), []);
+  assert.ok(!f.remote.calls.some(call => call.route.includes('/tblHourly/records/') && call.method === 'PUT'));
+  assert.equal(f.sync.pendingHourly().length, 0);
+  assert.equal(f.sync.state().hourlySynced, 2);
 });
 
-test('typed delivery reads persisted verified windows, keeps official hours separate, and supports explicit accounts', async () => {
-  const f = fixture();
-  try {
-    f.store.saveHourly(official(1));
-    const first = delta(f.store);
-    const other = { ...account, id: 'synthetic-other-delta', uid: '100000000000002', name: '其他合成账号' };
-    f.store.save(other); f.store.saveRoom(other.id, room);
-    const second = delta(f.store, { local: other, advertiserId: '9000002', endValue: '15.00' });
-    assert.equal(prepareFactRows(f.store, since).length, 1);
-    const prepared = prepareFactRows(f.store, since, { includeDelta: true });
-    assert.equal(prepared.length, 3);
-    const derived = prepared.filter(row => row.fields.来源 === CUMULATIVE_SOURCE);
-    assert.equal(derived.length, 2);
-    assert.notEqual(derived[0].key, derived[1].key);
-    assert.equal(derived.every(row => row.fields['窗口类型'] === '非整点采样窗口'), true);
-    assert.equal(derived.every(row => !Object.hasOwn(row.fields, '小时开始（北京时间）') &&
-      !Object.hasOwn(row.fields, '官方小时消耗（元）')), true);
-    assert.equal(prepareFactRows(f.store, first.windowStart, { includeDelta: true }).length, 3);
-    assert.equal(prepareFactRows(f.store, '2026-11-17T02:02:00.000Z', { includeDelta: true }).length, 1);
-    const api = syntheticApi({ typed: true });
-    const sync = new HourlyFactSync(f.root, f.store, { fetcher: api.fetcher, typed: true });
-    try {
-      assert.deepEqual(await sync.sync({ since }), { delivered: 3, pending: 0, deferred: 0 });
-      const rows = [...api.records.values()].map(record => record.fields);
-      const written = rows.filter(row => row.来源 === CUMULATIVE_SOURCE);
-      assert.deepEqual(written.map(row => row[DELTA_VALUE_FIELD]).sort(), [first.value, second.value]);
-      for (const row of written) {
-        assert.equal(row[DELTA_START_FIELD], Date.parse(first.windowStart));
-        assert.equal(row[DELTA_END_FIELD], Date.parse(first.windowEnd));
-        assert.equal(row.采样时间, Date.parse(first.sampledAt));
-        assert.equal(row.推导方式, CUMULATIVE_SOURCE);
-        assert.notEqual(row.版本, 'post-live');
-      }
-      assert.equal(rows.find(row => row.来源 === '巨量千川')['官方小时消耗（元）'], 1);
-      assert.equal((await sync.sync({ since })).delivered, 0);
-      assert.equal(api.calls.some(call => call.route.includes('/tblFact/')), false);
-    } finally { sync.close(); }
-  } finally { f.close(); }
+test('any exact configured target works; similar names, changed identity and ambiguity fail closed', async t => {
+  const f = fixture(t, { target: '另一完整演示名称' });
+  f.saveSnapshot(firstAt);
+  f.store.save({ ...account, id: 'fixture-old', uid: '10002', name: '雪梨老师阅读100篇',
+    observedName: '雪梨老师阅读100篇' });
+  assert.equal((await f.writer().sync({ since })).delivered, 1);
+  const original = f.store.account(account.id);
+  for (const patch of [{ observedName: '另一完整演示' }, { state: 'account_changed' },
+    { observedUidMatchesStored: false }, { uid: '' }]) {
+    f.store.save({ ...original, ...patch });
+    assert.throws(() => prepareFactRows(f.store, since), /账号|身份/);
+  }
+  f.store.save(original);
+  f.store.setTargetName('另一完整演示名');
+  assert.throws(() => prepareFactRows(f.store, since), /唯一/);
+  f.store.setTargetName(original.name);
+  f.store.save({ ...original, id: 'fixture-duplicate', uid: '10002' });
+  assert.throws(() => prepareFactRows(f.store, since), /唯一/);
 });
 
-test('typed delta attempts reconcile lost creates and refuse alternate values under the same key', async () => {
-  const f = fixture(); let now = Date.parse(sampledAt);
-  try {
-    const fact = delta(f.store);
-    const api = syntheticApi({ typed: true, lose: true });
-    let sync = new HourlyFactSync(f.root, f.store, { fetcher: api.fetcher, typed: true, now: () => now });
-    try {
-      await assert.rejects(sync.sync({ since }), /请求失败/);
-      assert.equal(sync.db.prepare('SELECT failures FROM attempt').get().failures, 1);
-      assert.equal(api.records.size, 1);
-      assert.equal((await sync.sync({ since })).deferred, 1);
-    } finally { sync.close(); }
-    now += 31000;
-    sync = new HourlyFactSync(f.root, f.store, { fetcher: api.fetcher, typed: true, now: () => now });
-    try {
-      const callsBefore = api.calls.filter(call => call.route.includes('/records')).length;
-      assert.deepEqual(await sync.sync({ since: '2026-11-17T02:02:00.000Z' }), { delivered: 0, pending: 1, deferred: 0 });
-      assert.equal(api.calls.filter(call => call.route.includes('/records')).length, callsBefore);
-      assert.deepEqual(await sync.sync({ since }), { delivered: 1, pending: 0, deferred: 0 });
-      assert.equal(api.calls.filter(call => call.method === 'POST' && call.route.endsWith('/records')).length, 1);
-      f.store.cumulativeSpendFacts = () => [{ ...fact, value: fact.value + 1 }];
-      await assert.rejects(sync.sync({ since }), /同同步键改写/);
-      assert.equal(api.calls.some(call => call.method === 'PUT'), false);
-    } finally { sync.close(); }
-  } finally { f.close(); }
+test('same-hour samples and later since boundaries never replace the original hourly row', async t => {
+  const f = fixture(t);
+  f.saveSnapshot('2026-11-30T01:05:00.000Z', { metrics: [], products: [], spendReconciliation: null,
+    endpoints: { base: { ok: false }, core: { ok: false }, products: { ok: false } } });
+  const first = f.saveSnapshot(firstAt, {
+    metrics: [{ key: 'online_user_cnt', label: '在线人数', value: 0, display: '0', unit: '人' }],
+    products: [], endpoints: { base: { ok: true }, core: { ok: false }, products: { ok: false } },
+    spendReconciliation: null,
+  });
+  const writer = f.writer();
+  assert.equal((await writer.sync({ since })).delivered, 1);
+  f.saveSnapshot(firstAt, first);
+  assert.equal((await writer.sync({ since })).delivered, 0);
+  assert.equal(f.remote.calls.filter(call => call.route.endsWith('/records')).length, 1);
+  f.saveSnapshot('2026-11-30T01:57:00.000Z');
+  assert.equal((await writer.sync({ since })).delivered, 0);
+  assert.equal(f.remote.remote.size, 1);
+  const { fields: saved } = [...f.remote.remote.values()][0];
+  assert.equal(saved['采样时间'], firstAt);
+  assert.equal(saved['边界快照·在线人数'], '0');
+  assert.equal(originals(saved).metrics.online_user_cnt.value, 0);
+  assert.equal(originals(saved).metrics.pay_ucnt, undefined);
+  assert.equal(originals(saved).metrics.product_count, undefined);
+  assert.deepEqual(prepareFactRows(f.store, '2026-11-30T01:30:00.000Z'), []);
 });
 
-test('typed delivery requires native date and number fields and a distinct locator before writing', async () => {
-  const f = fixture();
-  try {
-    delta(f.store);
-    const api = syntheticApi({ typed: true, fieldTypes: { [DELTA_START_FIELD]: 1 } });
-    const sync = new HourlyFactSync(f.root, f.store, { fetcher: api.fetcher, typed: true });
-    try {
-      await assert.rejects(sync.sync({ since }), /字段.*不适配/);
-      assert.ok(!api.calls.some(call => call.route.includes('/records')));
-      const locator = path.join(f.root, 'hourly-fact-table-v2.json');
-      fs.unlinkSync(locator);
-      saveFactLocation(locator, 'appSynthetic', 'tblFact', { typed: true });
-      const requestCount = api.calls.length;
-      await assert.rejects(sync.sync({ since }), /定位.*不一致/);
-      assert.equal(api.calls.length, requestCount);
-    } finally { sync.close(); }
-  } finally { f.close(); }
+test('verified captured spend joins the same room and hour without adding or updating rows', async t => {
+  const f = fixture(t), writer = f.writer();
+  const spendAt = '2026-11-30T01:16:59.000Z';
+  assert.equal(f.sample(spendAt, '1234.50', { display: '1,234.50' }).status, 'captured');
+  assert.deepEqual(prepareFactRows(f.store, since), [], 'Qianchuan by itself cannot create a row');
+  const otherRoom = { id: '20002', state: 'live' };
+  f.store.saveRoom(account.id, otherRoom);
+  assert.equal(f.store.saveCumulativeSpend(account.id, otherRoom.id, '30001', {
+    accountVerified: true, roomId: otherRoom.id, streamState: 'live', scope: 'fixture-visible-room-total',
+    amount: '55.00', unit: '元', sampledAt: '2026-11-30T02:17:00.000Z',
+  }).status, 'captured');
+  f.saveSnapshot(firstAt);
+  f.saveSnapshot(secondAt);
+  assert.equal((await writer.sync({ since })).delivered, 2);
+  const [first, second] = [...f.remote.remote.values()].map(row => originals(row.fields).metrics);
+  const { value, display, unit, sampledAt } = first.qianchuan_spend;
+  assert.deepEqual({ value, display, unit, sampledAt },
+    { value: '1234.50', display: '1,234.50', unit: '元', sampledAt: spendAt });
+  assert.equal(second.qianchuan_spend, undefined, 'a captured sample from another room cannot fill the gap');
+  assert.equal(f.sample('2026-11-30T02:19:00.000Z', '1300.00').status, 'captured');
+  f.saveSnapshot('2026-11-30T02:20:00.000Z');
+  assert.equal((await writer.sync({ since })).delivered, 0);
+  assert.equal(f.remote.remote.size, 2);
+  assert.equal(originals([...f.remote.remote.values()][1].fields).metrics.qianchuan_spend, undefined);
 });
 
-test('the local dashboard contract selects typed attributable window facts only', () => {
-  const plan = factDashboardSpec(typedSchema());
-  assert.equal(plan.tableName, TYPED_FACT_TABLE_NAME);
-  assert.equal(plan.value, DELTA_VALUE_FIELD);
-  assert.equal(plan.windowStart, DELTA_START_FIELD);
-  assert.equal(plan.windowEnd, DELTA_END_FIELD);
-  assert.equal(plan.aggregation, 'none');
-  assert.deepEqual(plan.filter.conditions.find(filter => filter.field_name === '来源').value, [CUMULATIVE_SOURCE]);
-  assert.ok(plan.dimensions.includes('累计口径稳定键'));
-  assert.throws(() => factDashboardSpec(typedSchema({ [DELTA_VALUE_FIELD]: 1 })), /不适配/);
+test('lost responses reconcile after restart with stable create tokens and no hourly updates', async t => {
+  const f = fixture(t);
+  f.saveSnapshot(firstAt); f.remote.state.lose = true;
+  await assert.rejects(f.writer().sync({ since }), /请求失败/);
+  f.advance();
+  assert.equal((await f.writer().sync({ since })).delivered, 1);
+  assert.equal(f.remote.remote.size, 1);
+  const writes = f.remote.calls.filter(call => call.route.endsWith('/records'));
+  assert.equal(writes.length, 1);
+  assert.match(writes[0].token, /^[a-f0-9-]{36}$/);
 });
 
-test('unrelated saved accounts do not block the unique verified target', () => {
-  const f = fixture();
-  try {
-    const other = { ...account, id: 'synthetic-other', uid: '100000000000002',
-      name: '其他合成账号', observedName: '其他合成账号' };
-    f.store.save(other); f.store.saveRoom(other.id, room);
-    f.store.saveHourly(qianchuanHourlyRows({ status_code: 0, data: { StatsData: { Rows: [{
-      Dimensions: { room_id: { Value: room.id }, stat_time_hour: { ValueStr: '2026-11-17 10:00:00' } },
-      Metrics: { stat_cost: { Value: 1, ValueStr: '1.00' } },
-    }] } } }, other, room, sampledAt));
-    f.store.saveHourly(official(0));
-    assert.equal(prepareFactRows(f.store, since).length, 1);
-  } finally { f.close(); }
+test('official text segments reconcile an existing row into delivery without another write', async t => {
+  const f = fixture(t), writer = f.writer();
+  f.saveSnapshot(firstAt, { metrics: [
+    { key: 'online_user_cnt', value: 61015, display: '61,015', unit: '人' },
+  ] });
+  f.remote.state.lose = true;
+  await assert.rejects(writer.sync({ since }), /请求失败/);
+  const pending = writer.db.prepare('SELECT * FROM attempt').get();
+  const expected = JSON.parse(pending.fields);
+  assert.equal(expected['边界快照·在线人数'], '61015');
+  assert.equal(typeof expected['指标可信性'], 'string');
+  assert.equal(writer.db.prepare('SELECT COUNT(*) AS n FROM delivery').get().n, 0);
+  const before = structuredClone([...f.remote.remote.values()]);
+  let emptyIndex = 0;
+  const emptyForms = [[], [{ text: '', type: 'text' }], null, '', undefined];
+  f.remote.state.searchFields = saved => ({ ...Object.fromEntries(Object.entries(saved).map(([name, value]) =>
+    [name, value === '' ? emptyForms[emptyIndex++ % emptyForms.length] : textSegments(value)])),
+  '远端公式列': { type: 2, value: [999] } });
+  f.advance();
+  const restarted = f.writer();
+  assert.deepEqual(await restarted.sync({ since }), { delivered: 1, pending: 0, deferred: 0 });
+  assert.ok(emptyIndex >= emptyForms.length, 'all empty search representations were exercised');
+  const delivered = restarted.db.prepare('SELECT * FROM delivery').get();
+  assert.equal(delivered.record, before[0].record_id);
+  assert.equal(delivered.fields, pending.fields);
+  assert.equal(restarted.db.prepare('SELECT COUNT(*) AS n FROM attempt').get().n, 0);
+  assert.deepEqual([...f.remote.remote.values()], before);
+  assert.equal(f.remote.calls.filter(call => call.route.includes('/records') &&
+    !call.route.endsWith('/search')).length, 1);
 });
 
-test('numeric and date adapter requires an exact schema and preserves numeric zero', () => {
-  const fields = FACT_FIELDS.map(field_name => ({ field_name, type:
-    FACT_NUMBER_FIELDS.includes(field_name) ? 2 : FACT_DATE_FIELDS.includes(field_name) ? 5 : 1 }));
-  const types = factSchemaTypes(fields);
-  const encoded = encodeFactFields({ '官方小时消耗（元）': '0', '边界快照·支付人数': '',
-    '小时开始（北京时间）': '2026-11-17 10:00:00', 采样时间: sampledAt }, types);
-  assert.equal(encoded['官方小时消耗（元）'], 0);
-  assert.equal(encoded['边界快照·支付人数'], null);
-  assert.equal(encoded['小时开始（北京时间）'], Date.parse('2026-11-17T10:00:00+08:00'));
-  assert.equal(encoded.采样时间, Date.parse(sampledAt));
-  assert.throws(() => factSchemaTypes(fields.slice(1)), /缺失/);
-  assert.throws(() => factSchemaTypes([...fields, fields[0]]), /重复/);
-  assert.throws(() => factSchemaTypes(fields.map(f => f.field_name === '同步键' ? { ...f, type: 2 } : f)), /不适配/);
+test('metric credibility JSON text segments compare as the original encoded string', async t => {
+  const f = fixture(t), writer = f.writer();
+  f.saveSnapshot(firstAt); f.remote.state.lose = true;
+  await assert.rejects(writer.sync({ since }), /请求失败/);
+  f.remote.state.searchFields = saved => ({ ...saved, 指标可信性: textSegments(saved['指标可信性']) });
+  f.advance();
+  assert.deepEqual(await writer.sync({ since }), { delivered: 1, pending: 0, deferred: 0 });
+  const delivered = writer.db.prepare('SELECT fields,record FROM delivery').get();
+  assert.equal(JSON.parse(delivered.fields)['指标可信性'],
+    f.remote.remote.get(delivered.record).fields['指标可信性']);
+  assert.equal(f.remote.calls.filter(call => call.route.endsWith('/records')).length, 1);
 });
 
-test('later missing snapshot clears an earlier value without turning it into zero', () => {
-  const f = fixture();
-  try {
-    f.store.saveHourly(compassHourlyRows(account, room, { state: 'live', metrics: [
-      { key: 'pay_ucnt', value: 3, unit: '人' },
-    ] }, sampledAt));
-    f.store.saveHourly(compassHourlyRows(account, room, { state: 'live', metrics: [
-      { key: 'pay_ucnt', value: null, unit: '人' },
-    ] }, '2026-11-17T03:02:00.000Z'));
-    const fields = prepareFactRows(f.store, since)[0].fields;
-    assert.equal(fields['边界快照·支付人数'], '');
-    assert.equal(JSON.parse(fields['指标可信性']).pay_ucnt.status, '缺失');
-  } finally { f.close(); }
+test('changed or malformed text segments stay conflicts without delivery or remote writes', async t => {
+  for (const [label, name, actual] of [
+    ['changed text', '边界快照·在线人数', textSegments('99')],
+    ['leading zero', '边界快照·在线人数', textSegments('01200')],
+    ['whitespace', '边界快照·在线人数', textSegments('1200 ')],
+    ['changed JSON', '指标可信性', textSegments('{"metrics":{}}')],
+    ['missing text', '边界快照·新增关注', [{ type: 'text' }]],
+    ['non-text segment', '边界快照·新增关注', [{ type: 'mention', text: '0' }]],
+    ['missing zero', '边界快照·新增关注', []],
+  ]) await t.test(label, async t => {
+    const f = fixture(t), writer = f.writer();
+    f.saveSnapshot(firstAt); f.remote.state.lose = true;
+    await assert.rejects(writer.sync({ since }), /请求失败/);
+    [...f.remote.remote.values()][0].fields[name] = actual;
+    const before = structuredClone([...f.remote.remote.values()]);
+    f.advance();
+    await assert.rejects(writer.sync({ since }), /小时累计原值已固定，远端内容不一致，已保留冲突/);
+    assert.deepEqual([...f.remote.remote.values()], before);
+    assert.equal(writer.db.prepare('SELECT COUNT(*) AS n FROM delivery').get().n, 0);
+    assert.equal(writer.db.prepare('SELECT COUNT(*) AS n FROM attempt').get().n, 1);
+    assert.equal(f.remote.calls.filter(call => call.route.includes('/records') &&
+      !call.route.endsWith('/search')).length, 1);
+  });
 });
 
-test('location cannot point at either legacy table or a permissive config file', async () => {
-  const f = fixture();
-  try {
-    const location = path.join(f.root, 'hourly-fact-table.json');
-    fs.writeFileSync(location, JSON.stringify({ appToken: 'appSynthetic', tableId: 'tblOld',
-      tableName: '小时事实表', schemaVersion: 1 }));
-    const api = syntheticApi();
-    const sync = new HourlyFactSync(f.root, f.store, { fetcher: api.fetcher });
-    await assert.rejects(sync.sync({ since }), /定位.*不一致/);
-    assert.equal(api.calls.length, 0);
-    if (process.platform !== 'win32') {
-      fs.chmodSync(location, 0o644);
-      await assert.rejects(sync.sync({ since }), /权限或格式无效/);
-    }
-    sync.close();
-  } finally { f.close(); }
+test('numeric and date search values preserve equality, zero, missing values and conflicts', async t => {
+  const types = Object.fromEntries([...FACT_NUMBER_FIELDS.map(name => [name, 2]),
+    ...FACT_DATE_FIELDS.map(name => [name, 5])]);
+  for (const [label, patch, matches] of [
+    ['native numbers and timestamps', {}, true],
+    ['equivalent decimal and timestamp strings', { '边界快照·成交金额': '1234.50',
+      '边界快照·新增关注': '0', 采样时间: String(Date.parse(firstAt)) }, true],
+    ['equivalent exponent and signed zero', { '边界快照·成交金额': '00123450e-2',
+      '边界快照·新增关注': '-0.00e+2' }, true],
+    ['empty numeric field', { '边界快照·支付人数': '' }, true],
+    ['different number', { '边界快照·成交金额': '1234.51' }, false],
+    ['different timestamp', { 采样时间: Date.parse(firstAt) + 1 }, false],
+    ['seconds are not milliseconds', { 采样时间: String(Date.parse(firstAt) / 1000) }, false],
+    ['zero is not missing', { '边界快照·支付人数': 0 }, false],
+    ['missing is not zero', { '边界快照·新增关注': null }, false],
+    ['blank is not zero', { '边界快照·新增关注': '' }, false],
+    ['whitespace is not zero', { '边界快照·新增关注': ' ' }, false],
+    ['boolean is not zero', { '边界快照·新增关注': false }, false],
+    ['non-finite string', { '边界快照·成交金额': 'Infinity' }, false],
+    ['underflow is not zero', { '边界快照·新增关注': '1e-400' }, false],
+    ['extra decimal precision', { '边界快照·成交金额': '1234.5000000000000001' }, false],
+    ['extra timestamp precision', { 采样时间: `${Date.parse(firstAt)}.0001` }, false],
+  ]) await t.test(label, async t => {
+    const f = fixture(t), writer = f.writer();
+    f.remote.state.hourlyTypes = types;
+    f.saveSnapshot(firstAt, { metrics: compassMetrics.filter(([key]) => key !== 'pay_ucnt')
+      .map(([key, label, value, display, unit]) => ({ key, label, value, display, unit })) });
+    f.remote.state.lose = true;
+    await assert.rejects(writer.sync({ since }), /请求失败/);
+    const before = structuredClone([...f.remote.remote.values()]);
+    assert.equal(before[0].fields['边界快照·支付人数'], null);
+    assert.equal(before[0].fields['边界快照·新增关注'], 0);
+    assert.equal(before[0].fields['采样时间'], Date.parse(firstAt));
+    f.remote.state.searchFields = saved => ({ ...Object.fromEntries(Object.entries(saved).map(([name, value]) =>
+      [name, types[name] ? value : textSegments(value)])), ...patch });
+    f.advance();
+    if (matches) assert.deepEqual(await writer.sync({ since }), { delivered: 1, pending: 0, deferred: 0 });
+    else await assert.rejects(writer.sync({ since }), /小时累计原值已固定，远端内容不一致，已保留冲突/);
+    assert.equal(writer.db.prepare('SELECT COUNT(*) AS n FROM delivery').get().n, matches ? 1 : 0);
+    assert.equal(writer.db.prepare('SELECT COUNT(*) AS n FROM attempt').get().n, matches ? 0 : 1);
+    assert.deepEqual([...f.remote.remote.values()], before);
+    assert.equal(f.remote.calls.filter(call => call.route.includes('/records') &&
+      !call.route.endsWith('/search')).length, 1);
+  });
 });
 
-test('remote table identity must match the protected locator before record access', async () => {
-  const f = fixture();
-  try {
-    f.store.saveHourly(official(0));
-    const api = syntheticApi({ wrongTable: true });
-    const sync = new HourlyFactSync(f.root, f.store, { fetcher: api.fetcher });
-    await assert.rejects(sync.sync({ since }), /远端身份不一致/);
-    assert.equal(api.calls.filter(call => call.route.includes('/records')).length, 0);
-    sync.close();
-  } finally { f.close(); }
+test('old derived and other-account attempts remain stored but cannot be sent', async t => {
+  const f = fixture(t), writer = f.writer();
+  f.saveSnapshot(firstAt);
+  f.remote.state.fail = true;
+  await assert.rejects(writer.sync({ since }), /请求失败/);
+  writer.db.prepare('INSERT INTO attempt(destination,key,sampled_at,fields,token) VALUES (?,?,?,?,?)')
+    .run('appFixture:tblHourly', 'fixture-old-delta', firstAt, '{"来源":"累计快照差值"}', 'fixture-old-token');
+  f.store.setTargetName('其他完整演示户');
+  assert.throws(() => prepareFactRows(f.store, since), /唯一/);
+  const writes = f.remote.calls.filter(call => call.route.endsWith('/records')).length;
+  await assert.rejects(writer.sync({ since }), /唯一/);
+  assert.equal(f.remote.calls.filter(call => call.route.endsWith('/records')).length, writes);
+  assert.equal(writer.db.prepare('SELECT COUNT(*) AS n FROM attempt').get().n, 2);
+  f.store.setTargetName(account.name); f.remote.state.fail = false; f.advance();
+  assert.equal((await writer.sync({ since })).delivered, 1);
+  assert.equal(writer.db.prepare('SELECT COUNT(*) AS n FROM attempt').get().n, 1);
 });
 
-test('permission error retains a persistent attempt and retry resumes after backoff', async () => {
-  const f = fixture(); let now = Date.parse(sampledAt);
-  try {
-    f.store.saveHourly(official(0));
-    const denied = syntheticApi({ deny: true });
-    let sync = new HourlyFactSync(f.root, f.store, { fetcher: denied.fetcher, now: () => now });
-    await assert.rejects(sync.sync({ since }), error => {
-      assert.equal(error.code, 1254302);
-      assert.ok(!error.message.includes('synthetic-secret'));
-      return true;
-    });
-    assert.equal(sync.db.prepare('SELECT failures FROM attempt').get().failures, 1);
-    sync.close();
-    now += 31000;
-    const recovered = syntheticApi();
-    sync = new HourlyFactSync(f.root, f.store, { fetcher: recovered.fetcher, now: () => now });
-    assert.deepEqual(await sync.sync({ since }), { delivered: 1, pending: 0, deferred: 0 });
-    assert.equal(recovered.records.size, 1);
-    sync.close();
-  } finally { f.close(); }
+test('unwritten legacy columns are not required, missing or duplicate written columns stop without provisioning', async t => {
+  const f = fixture(t);
+  f.saveSnapshot(firstAt);
+  for (const names of [FACT_FIELDS.filter(name => name !== '指标可信性'),
+    [...FACT_FIELDS, '小时开始（北京时间）']]) {
+    f.remote.state.hourlyFields = names;
+    await assert.rejects(f.writer().sync({ since }), /字段/);
+    assert.equal(f.remote.remote.size, 0);
+    assert.ok(!f.remote.calls.some(call => call.route.includes('/records')));
+    assert.ok(f.remote.calls.filter(call => call.route.endsWith('/fields'))
+      .every(call => call.method === 'GET'));
+  }
+  f.remote.state.hourlyFields = [...FACT_FIELDS.filter(name => name !== '官方小时消耗（元）'),
+    '边界快照·进入人数'];
+  assert.equal((await f.writer().sync({ since })).delivered, 1);
 });
 
-test('lost response reconciles remote write; duplicate and manual conflict remain pending', async () => {
-  const f = fixture(); let now = Date.parse(sampledAt);
-  try {
-    f.store.saveHourly(official(1));
-    const api = syntheticApi({ lose: true });
-    let sync = new HourlyFactSync(f.root, f.store, { fetcher: api.fetcher, now: () => now });
-    await assert.rejects(sync.sync({ since }), /请求失败/);
-    assert.equal(api.records.size, 1);
-    sync.close(); now += 31000;
-    sync = new HourlyFactSync(f.root, f.store, { fetcher: api.fetcher, now: () => now });
-    assert.equal((await sync.sync({ since })).delivered, 1);
-    assert.equal(api.calls.filter(call => call.method === 'POST' && call.route.endsWith('/records')).length, 1);
-    f.store.saveHourly(official(2, '2026-11-17T03:02:00.000Z'));
-    assert.equal((await sync.sync({ since })).delivered, 1);
-    assert.equal(api.records.values().next().value.fields['官方小时消耗（元）'], '2');
-    f.store.saveHourly(official(3, '2026-11-17T03:03:00.000Z'));
-    api.records.values().next().value.fields['官方小时消耗（元）'] = 'manual';
-    await assert.rejects(sync.sync({ since }), /远端内容/);
-    assert.equal(sync.db.prepare('SELECT COUNT(*) AS n FROM attempt').get().n, 1);
-    sync.close();
-    now += 31000;
-    const repeated = syntheticApi({ duplicate: true });
-    for (const [id, record] of api.records) repeated.records.set(id, record);
-    sync = new HourlyFactSync(f.root, f.store, { fetcher: repeated.fetcher, now: () => now });
-    await assert.rejects(sync.sync({ since }), /远端重复/);
-    assert.equal(sync.db.prepare('SELECT COUNT(*) AS n FROM attempt').get().n, 1);
-    sync.close();
-  } finally { f.close(); }
+test('session-table locator and mid-write account changes block writes', async t => {
+  const f = fixture(t);
+  f.saveSnapshot(firstAt);
+  const location = path.join(f.root, 'hourly-fact-table.json'), before = fs.readFileSync(location);
+  fs.writeFileSync(location, before.toString().replace('tblHourly', 'tblSession'));
+  await assert.rejects(f.writer().sync({ since }), /定位/);
+  fs.writeFileSync(location, before);
+  f.remote.state.onSearch = () => f.store.save({ ...f.store.account(account.id), state: 'account_changed' });
+  await assert.rejects(f.writer().sync({ since }), /身份/);
+  assert.equal(f.remote.remote.size, 0);
 });
 
-test('lost update response reconciles, while remote deletion stays a conflict', async () => {
-  const f = fixture(); let now = Date.parse(sampledAt);
-  try {
-    f.store.saveHourly(official(1));
-    const api = syntheticApi({ loseUpdate: true });
-    let sync = new HourlyFactSync(f.root, f.store, { fetcher: api.fetcher, now: () => now });
-    assert.equal((await sync.sync({ since })).delivered, 1);
-    f.store.saveHourly(official(2, '2026-11-17T03:02:00.000Z'));
-    await assert.rejects(sync.sync({ since }), /请求失败/);
-    sync.close(); now += 31000;
-    sync = new HourlyFactSync(f.root, f.store, { fetcher: api.fetcher, now: () => now });
-    assert.equal((await sync.sync({ since })).delivered, 1);
-    assert.equal(api.calls.filter(call => call.method === 'PUT').length, 1);
-    api.records.clear();
-    f.store.saveHourly(official(3, '2026-11-17T03:03:00.000Z'));
-    await assert.rejects(sync.sync({ since }), /远端缺失/);
-    assert.equal(api.records.size, 0);
-    sync.close();
-  } finally { f.close(); }
+test('unconfigured hourly start never creates a schema or backfills old hourly rows', async t => {
+  const f = fixture(t, { hourlySince: null });
+  f.saveSnapshot(firstAt);
+  assert.deepEqual(f.sync.pendingHourly(), []);
+  const calls = [];
+  await f.sync.syncHourly({ fetcher: () => calls.push('network') }, () => true);
+  assert.deepEqual(calls, []);
+  assert.equal(f.store.db.prepare('SELECT COUNT(*) AS n FROM snapshots').get().n, 1);
+});
+
+test('duplicate remote keys and manual edits are conflicts, never overwritten', async t => {
+  const f = fixture(t), writer = f.writer();
+  f.saveSnapshot(firstAt); f.remote.state.lose = true;
+  await assert.rejects(writer.sync({ since }), /请求失败/);
+  f.remote.state.duplicate = true; f.advance();
+  await assert.rejects(writer.sync({ since }), /重复/);
+  f.remote.state.duplicate = false;
+  [...f.remote.remote.values()][0].fields['边界快照·在线人数'] = '99'; f.advance();
+  const before = structuredClone([...f.remote.remote.values()]);
+  await assert.rejects(writer.sync({ since }), /不一致/);
+  assert.equal([...f.remote.remote.values()][0].fields['边界快照·在线人数'], '99');
+  assert.deepEqual([...f.remote.remote.values()], before);
+  assert.equal(writer.db.prepare('SELECT COUNT(*) AS n FROM delivery').get().n, 0);
+  assert.equal(writer.db.prepare('SELECT COUNT(*) AS n FROM attempt').get().n, 1);
+  assert.equal(f.remote.calls.filter(call => call.route.includes('/records') &&
+    !call.route.endsWith('/search')).length, 1);
 });

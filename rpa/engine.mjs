@@ -358,7 +358,7 @@ export class BrowserEngine {
         throw new CollectError('千川页面未提供与目标同一场次的唯一可见记录。', 'room_mismatch');
       if (result?.state !== 'ok')
         throw new CollectError('千川官方页未提供可核验的同场累计消耗与金额单位。', 'scope_unknown');
-      return { roomId: room.id, amount: result.amount, unit: '元', sampledAt,
+      return { roomId: room.id, amount: result.amount, display: result.display, unit: '元', sampledAt,
         scope: report.pathname === QIANCHUAN_CARD_REPORT ?
           'qianchuan-visible-room-total-v3-cards' : 'qianchuan-visible-room-total-v1',
         streamState: result.streamState, accountVerified: true };

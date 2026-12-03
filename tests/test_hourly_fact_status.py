@@ -41,10 +41,11 @@ class HourlyFactStatusTests(unittest.TestCase):
             self.assertFalse(result["enabled"])
             self.assertFalse(result["verified"])
 
-    def test_prefers_typed_target_and_does_not_fall_back_when_invalid(self):
+    def test_prefers_v1_and_does_not_fall_back_when_v1_is_invalid(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "hourly-fact-table.json").write_text(json.dumps({
+            v1 = root / "hourly-fact-table.json"
+            v1.write_text(json.dumps({
                 "tableName": "小时事实表", "schemaVersion": 1,
                 "appToken": "appSynthetic", "tableId": "tblLegacy"}), encoding="utf-8")
             typed = root / "hourly-fact-table-v2.json"
@@ -58,15 +59,19 @@ class HourlyFactStatusTests(unittest.TestCase):
                 db.execute("INSERT INTO delivery VALUES (?,?)", ("appSynthetic:tblLegacy", "2026-11-17T01:00:00.000Z"))
                 db.execute("INSERT INTO attempt VALUES (?,?,?)", ("appSynthetic:tblTyped", 2000000000000, "private detail"))
             result = hourly_fact_status(root, now_ms=1900000000000)
-            self.assertEqual((result["schemaVersion"], result["delivered"], result["pending"]), (2, 0, 1))
+            self.assertEqual((result["schemaVersion"], result["delivered"], result["pending"]), (1, 1, 0))
             self.assertNotIn("tblTyped", json.dumps(result))
             self.assertFalse(result["verified"])
 
-            typed.write_text("[]", encoding="utf-8")
+            v1.write_text("[]", encoding="utf-8")
             invalid = hourly_fact_status(root)
             self.assertFalse(invalid["configured"])
             self.assertEqual(invalid["delivered"], 0)
             self.assertEqual(invalid["error"], "本机小时交付状态读取失败")
+
+            v1.unlink()
+            only_typed = hourly_fact_status(root, now_ms=1900000000000)
+            self.assertEqual((only_typed["schemaVersion"], only_typed["delivered"], only_typed["pending"]), (2, 0, 1))
 
 
 if __name__ == "__main__":

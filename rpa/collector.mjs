@@ -7,6 +7,7 @@ import { Store, SAMPLE_INTERVAL_SECONDS } from './store.mjs';
 import { BrowserEngine } from './engine.mjs';
 import { roomList, historyBounds, historyWindow, historyRange, historyStartDate, historyRoomPage, validateHistoryEndpoint, normalizeHistoryReport, normalizeSnapshot, CollectError } from './model.mjs';
 import { FeishuSync } from './feishu.mjs';
+import { currentFactAccount } from './hourly-fact-sync.mjs';
 import { compassSpendSample } from './spend-source.mjs';
 import { reconcileSpend } from './spend-reconciliation.mjs';
 import { boundaryWindow, compassHourlyRows } from './hourly.mjs';
@@ -78,7 +79,7 @@ export class Collector {
     const current = () => !this.stopping && generation === (this.generation.get(id) || 0);
     const result = await this.collectCumulativeSpend(account, room, current);
     if (result.error) throw new CollectError(CUMULATIVE_ERRORS[result.error], result.error);
-    return { saved: result.status === 'derived' ? 1 : 0, status: result.status, sampledAt: result.sample?.sampledAt || null };
+    return { saved: result.status === 'captured' ? 1 : 0, status: result.status, sampledAt: result.sample?.sampledAt || null };
   }
   async collectCumulativeSpend(account, room, current, blocked = null) {
     const key = JSON.stringify([account.id, room.id]);
@@ -266,7 +267,28 @@ export class Collector {
     if (!verified.targetName) throw new Error('请先指定当前直播号');
     if (!verified.matchesTarget) throw new Error(`罗盘登录的是「${verified.observedName}」，当前直播号是「${verified.targetName}」，请先校正`);
     const account = this.store.account(id);
-    this.store.save({ ...account, enabled: true, state: 'ready', error: null });
+    const enabled = { ...account, enabled: true, state: 'ready', error: null };
+    const previousConfig = this.feishu.config;
+    let hourlyAccount;
+    if (!account.enabled && previousConfig.accountIds?.includes(id)) {
+      try { hourlyAccount = currentFactAccount(this.store); }
+      catch { /* An unverified or ambiguous target cannot start hourly delivery. */ }
+    }
+    if (hourlyAccount?.id === id) {
+      this.store.db.exec('BEGIN');
+      try {
+        this.store.save(enabled);
+        this.feishu.config = { ...previousConfig, hourlySince: new Date().toISOString(), hourlySinceAccountId: id };
+        this.feishu.persist();
+        this.store.db.exec('COMMIT');
+      } catch (error) {
+        this.store.db.exec('ROLLBACK');
+        this.feishu.config = previousConfig;
+        throw error;
+      }
+    } else {
+      this.store.save(enabled);
+    }
     this.next.set(id, 0);
     return this.start(id);
   }

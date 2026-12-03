@@ -83,7 +83,7 @@ test('V3 official room cards read only the exact room under the whole-room note'
   for (const [state, streamState] of [['直播中', 'live'], ['已结束', 'ended']]) {
     const v3 = v3Fixture({ state, roomIds: ['011', roomId] });
     const { scope, sampledAt, ...sample } = await v3.engine.qianchuanCumulativeSpend(accountId, room);
-    assert.deepEqual(sample, { roomId, amount: '1020.30', unit: '元', streamState, accountVerified: true });
+    assert.deepEqual(sample, { roomId, amount: '1020.30', display: '1,020.30', unit: '元', streamState, accountVerified: true });
     assert.equal(scope, 'qianchuan-visible-room-total-v3-cards');
     assert.ok(Number.isFinite(Date.parse(sampledAt)));
     assert.equal(v3.reads, 1);
@@ -126,12 +126,13 @@ test('V3 report navigation verifies the landed account before reading any card',
 test('verified current official page reads an explicit whole-room cumulative value in yuan, including zero', async () => {
   const { engine } = fixture();
   const result = await engine.qianchuanCumulativeSpend(accountId, room);
-  assert.deepEqual({ ...result, sampledAt: null }, { roomId, amount: '0.00', unit: '元', sampledAt: null,
+  assert.deepEqual({ ...result, sampledAt: null }, { roomId, amount: '0.00', display: '0.00', unit: '元', sampledAt: null,
     scope: 'qianchuan-visible-room-total-v1', streamState: 'live', accountVerified: true });
   assert.ok(Number.isFinite(Date.parse(result.sampledAt)));
   const ended = fixture({ amount: '￥1,020.30', state: '已结束' });
   const after = await ended.engine.qianchuanCumulativeSpend(accountId, room);
   assert.equal(after.amount, '1020.30');
+  assert.equal(after.display, '￥1,020.30');
   assert.equal(after.streamState, 'ended');
 });
 

@@ -61,8 +61,13 @@ export function spendObservation(account, room, accountId, sample) {
       !['live', 'ended', 'unknown'].includes(sample.streamState))
     throw Object.assign(new Error(CUMULATIVE_ERRORS.scope_unknown), { kind: 'scope_unknown' });
   const streamState = room.state === sample.streamState ? sample.streamState : 'unknown';
+  const display = sample.display ?? sample.amount;
+  const visibleAmount = typeof display === 'string' && display.trim().match(
+    /^(?:[¥￥]\s*)?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?$/);
+  if (!visibleAmount || Number(visibleAmount[1].replaceAll(',', '')) !== Number(sample.amount))
+    throw Object.assign(new Error(CUMULATIVE_ERRORS.scope_unknown), { kind: 'scope_unknown' });
   return { ...common, scope: sample.scope, scopeKey: hashKey('scope', sample.scope),
-    streamState, unit: sample.unit, cents };
+    streamState, unit: sample.unit, cents, amount: sample.amount, display };
 }
 
 export function differenceBetween(prior, next, intervalSeconds) {

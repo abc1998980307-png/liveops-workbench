@@ -51,7 +51,7 @@ export function qianchuanCumulativePageValue({ accountId, roomId }) {
     if (labels.length !== 1 || values.length !== 1) return { state: 'scope_unknown' };
     const amount = values[0]?.match(/^(?:[¥￥]\s*)?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?$/);
     if (!amount) return { state: 'scope_unknown' };
-    return { state: 'ok', amount: amount[1].replaceAll(',', ''),
+    return { state: 'ok', amount: amount[1].replaceAll(',', ''), display: values[0],
       streamState: labels[0] === '直播中' ? 'live' : 'ended' };
   }
   const tables = [...document.querySelectorAll('table,[role="table"],[role="grid"]')].filter(visible);
@@ -90,5 +90,5 @@ export function qianchuanCumulativePageValue({ accountId, roomId }) {
   const { raw, yuan, streamState } = candidates[0];
   const match = raw.match(/^(¥|￥)?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*(元)?$/);
   if (!match || (!yuan && !match[1] && !match[3])) return { state: 'scope_unknown' };
-  return { state: 'ok', amount: match[2].replaceAll(',', ''), streamState };
+  return { state: 'ok', amount: match[2].replaceAll(',', ''), display: raw, streamState };
 }

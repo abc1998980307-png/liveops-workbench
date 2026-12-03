@@ -3,14 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { FeishuClient, FeishuError } from './feishu.mjs';
-import { FACT_METRICS, deltaFactFields, encodeFactFields, factFields, factTable,
-  factSchemaTypes, listTables } from './hourly-fact.mjs';
-import { CUMULATIVE_SOURCE, exactInstant } from './cumulative-spend.mjs';
+import { compassCumulativeOriginals, cumulativeFactFields, cumulativeFactHour, encodeFactFields, factTable,
+  factSchemaTypes, listTables, qianchuanCumulativeOriginal } from './hourly-fact.mjs';
+import { exactInstant } from './cumulative-spend.mjs';
 
-const TARGET = '雪梨老师阅读100篇';
 const ID = /^[A-Za-z0-9_-]+$/;
-const SOURCE = { '电商罗盘': ['电商罗盘', '边界快照', '官方页面快照'],
-  '巨量千川': ['巨量千川', '官方小时', '官方值'] };
 
 function privateJson(file) {
   const stat = fs.lstatSync(file);
@@ -22,8 +19,8 @@ function privateJson(file) {
 export function factDestination(root, store, typed = false) {
   const target = factTable(typed);
   const location = privateJson(path.join(root, target.filename));
-  const other = path.join(root, factTable(!typed).filename);
-  const otherDestination = fs.existsSync(other) ? privateJson(other) : null;
+  const legacy = path.join(root, factTable(false).filename);
+  const otherDestination = typed && fs.existsSync(legacy) ? privateJson(legacy) : null;
   const saved = store.db.prepare('SELECT json FROM feishu_config WHERE id=1').get();
   if (!saved) throw new Error('本机飞书应用配置不存在');
   const config = JSON.parse(saved.json);
@@ -43,100 +40,112 @@ function verifyIdentity(account) {
     throw new Error('小时事实账号映射未经核验');
 }
 
-function versionOf(row) { return String(row.version || '').split(':')[0]; }
-
-function verifiedSession(store, account, row) {
-  const room = store.room(account.id, row.room);
-  const expected = `session:${crypto.createHash('sha256').update(`${account.uid}:${room?.id}`).digest('hex').slice(0, 24)}`;
-  if (!room || row.account !== account.id || row.room !== room.id || row.sessionKey !== expected)
-    throw new Error('小时事实场次映射未经核验');
-  return expected;
+function sessionKey(account, room) {
+  return `session:${crypto.createHash('sha256').update(`${account.uid}:${room.id}`).digest('hex').slice(0, 24)}`;
 }
 
-function legacyFactRows(store, accounts, sinceTime) {
-  const candidates = accounts.filter(item => item.name === TARGET);
-  if (candidates.length !== 1) throw new Error('小时事实目标账号无法唯一确认');
-  const target = candidates[0];
-  if (target.observedName !== TARGET) throw new Error('小时事实账号映射未经核验');
-  verifyIdentity(target);
-  const rows = store.db.prepare('SELECT json FROM hourly_metrics ORDER BY sampled_at,key')
-    .all().map(item => JSON.parse(item.json));
-  const groups = new Map();
-  for (const row of rows) {
-    if (row.account !== target.id) continue;
-    if (!Number.isFinite(Date.parse(String(row.hourEnd).replace(' ', 'T') + '+08:00')) ||
-        Date.parse(String(row.hourEnd).replace(' ', 'T') + '+08:00') <= sinceTime) continue;
-    if (!SOURCE[row.source] || !['已读取', '缺失'].includes(row.status)) continue;
-    const [source, grain, valueKind] = SOURCE[row.source];
-    if (row.grain !== grain || row.valueKind !== valueKind || row.source !== source) continue;
-    if (source === '巨量千川' && (row.status !== '已读取' || row.metricKey !== 'stat_cost' ||
-        row.paginationVerified !== true)) continue;
-    const expectedSession = verifiedSession(store, target, row);
-    if (!row.hourStart || !row.hourEnd || !['live', 'post-live', 'unknown'].includes(versionOf(row)))
-      throw new Error('小时事实场次或小时映射未经核验');
-    const spec = FACT_METRICS[row.metricKey];
-    if (!spec || spec[1] !== source || spec[2] !== grain) continue;
-    const key = JSON.stringify([row.account, source, expectedSession, row.hourStart, row.hourEnd, versionOf(row)]);
-    if (!groups.has(key)) groups.set(key, { account: target, platform: source, sessionKey: expectedSession,
-      hourStart: row.hourStart, hourEnd: row.hourEnd, version: versionOf(row), metrics: new Map() });
-    const group = groups.get(key);
-    const prior = group.metrics.get(row.metricKey);
-    if (!prior || Date.parse(row.sampledAt) > Date.parse(prior.sampledAt)) group.metrics.set(row.metricKey, row);
-  }
-  return [...groups.values()].filter(group => [...group.metrics.values()]
-    .some(row => Date.parse(row.sampledAt) >= sinceTime)).map(group => {
-    const metrics = {};
-    for (const [key, row] of group.metrics) metrics[key] = { status: row.status,
-      value: row.value, unit: row.unit,
-      evidence: group.platform === '巨量千川' ? { pagination: '单页已核验',
-        hourCoverage: row.hourCoverage || '待确认', missingHours: row.missingHours?.length ?? null,
-        accountBinding: '当前千川户同场报表；未证明与罗盘账号 ID 相同' } :
-        { hourCoverage: '边界快照，非小时增量' } };
-    const sampledAt = [...group.metrics.values()].map(row => row.sampledAt).sort().at(-1);
-    const status = Object.values(metrics).some(metric => metric.status === '已读取') ? '已读取' : '缺失';
-    const fields = factFields({ accountUid: group.account.uid, platform: group.platform,
-      sessionKey: group.sessionKey, hourStart: group.hourStart, hourEnd: group.hourEnd,
-      version: group.version, source: group.platform, grain: SOURCE[group.platform][1],
-      status, sampledAt, metrics });
-    fields['同步状态'] = '已同步';
-    return { key: fields['同步键'], sampledAt, fields };
-  });
+function factConfig(store) {
+  return JSON.parse(store.db.prepare('SELECT json FROM feishu_config WHERE id=1').get()?.json || '{}');
 }
 
-export function prepareFactRows(store, since, { includeDelta = false } = {}) {
-  if (!exactInstant(since)) throw new Error('必须提供明确的 ISO 采样起点，避免隐式历史回填');
+// A single exact, UID-confirmed current connection. Similar names never bind.
+export function currentFactAccount(store) {
+  const target = store.targetName();
   const accounts = store.db.prepare('SELECT json FROM accounts').all().map(item => JSON.parse(item.json))
     .filter(item => !item.archivedAt);
-  const delta = new Map();
-  for (const account of includeDelta ? accounts : []) {
-    for (const row of store.cumulativeSpendFacts?.(account.id, since) ?? []) {
-      if (!exactInstant(row.windowStart)) throw new Error('累计快照差值行缺少实际采样起点');
-      if (row.windowStart < since) continue;
-      verifyIdentity(account);
-      verifiedSession(store, account, row);
-      const fields = deltaFactFields(account.uid, row);
-      fields['同步状态'] = '已同步';
-      const key = fields['同步键'];
-      const prior = delta.get(key);
-      if (prior && JSON.stringify(prior.fields) !== JSON.stringify(fields))
-        throw new Error('同一累计快照差值同步键对应不同事实，已停止写入');
-      delta.set(key, { key, sampledAt: row.sampledAt, fields });
-    }
+  const matches = accounts.filter(item => item.name === target || item.observedName === target);
+  const config = factConfig(store);
+  if (!target || matches.length !== 1 || matches[0].name !== target || matches[0].observedName !== target ||
+      !['ready', 'paused', 'partial'].includes(matches[0].state) ||
+      !config.accountIds?.includes(matches[0].id)) throw new Error('小时事实目标账号无法唯一确认');
+  verifyIdentity(matches[0]);
+  return matches[0];
+}
+
+export function prepareFactRows(store, since) {
+  if (!exactInstant(since)) throw new Error('必须提供明确的 ISO 采样起点，避免隐式历史回填');
+  const account = currentFactAccount(store);
+  const config = factConfig(store);
+  if (config.hourlySinceAccountId != null) {
+    if (config.hourlySinceAccountId !== account.id || !exactInstant(config.hourlySince))
+      throw new Error('小时累计原值起点与当前账号不一致');
+    if (config.hourlySince > since) since = config.hourlySince;
   }
-  const legacyConfigured = store.targetName() === TARGET;
-  const legacy = legacyConfigured ? legacyFactRows(store, accounts, Date.parse(since)) : [];
-  if (!legacyConfigured && !delta.size) throw new Error('小时事实目标账号未经核验');
-  return [...legacy, ...delta.values()].sort((a, b) => a.sampledAt.localeCompare(b.sampledAt) || a.key.localeCompare(b.key));
+  const snapshots = store.db.prepare(`SELECT room,time,json FROM snapshots WHERE account=? AND time>=?
+    ORDER BY time,id`).all(account.id, new Date(cumulativeFactHour(since)).toISOString());
+  const spendByRoomHour = new Map();
+  const samples = store.db.prepare(`SELECT room,sampled_at,json FROM cumulative_spend_samples
+    WHERE account=? AND status='captured' AND sampled_at>=? ORDER BY sampled_at`).all(account.id, since);
+  const hourKey = (room, at) => `${room}:${cumulativeFactHour(at)}`;
+  const rooms = new Map();
+  for (const row of snapshots) {
+    if (!rooms.has(row.room)) rooms.set(row.room, store.room(account.id, row.room));
+  }
+  for (const stored of samples) {
+    const room = rooms.get(stored.room);
+    if (!room) continue;
+    let row;
+    try { row = JSON.parse(stored.json); }
+    catch { continue; }
+    if (row?.account !== account.id || row.room !== room.id || row.sampledAt !== stored.sampled_at ||
+        row.sessionKey !== sessionKey(account, room)) continue;
+    const spend = qianchuanCumulativeOriginal(row);
+    if (!spend) continue;
+    const key = hourKey(room.id, row.sampledAt);
+    if (!spendByRoomHour.has(key)) spendByRoomHour.set(key, []);
+    spendByRoomHour.get(key).push(spend);
+  }
+  const hours = new Map();
+  for (const row of snapshots) {
+    const room = rooms.get(row.room);
+    if (!room || room.id !== row.room || !/^\d{1,30}$/.test(room.id) || !exactInstant(row.time)) continue;
+    const hour = hourKey(room.id, row.time);
+    if (hours.has(hour)) continue;
+    const snapshot = { ...JSON.parse(row.json), time: row.time };
+    if (!['live', 'ended', 'unknown'].includes(snapshot.state)) continue;
+    const metrics = compassCumulativeOriginals(snapshot, room);
+    if (!Object.keys(metrics).length) continue;
+    // A successful pre-cutoff read reserves its hour without being delivered.
+    if (row.time < since) { hours.set(hour, null); continue; }
+    if (metrics.compass_spend?.sampledAt < since) delete metrics.compass_spend;
+    if (!Object.keys(metrics).length) { hours.set(hour, null); continue; }
+    const qianchuan = spendByRoomHour.get(hour)?.findLast(item => item.sampledAt <= row.time);
+    if (qianchuan) metrics.qianchuan_spend = qianchuan;
+    const fields = cumulativeFactFields(account, sessionKey(account, room), snapshot, metrics);
+    hours.set(hour, { key: fields['同步键'], sampledAt: row.time, fields });
+  }
+  return [...hours.values()].filter(Boolean);
+}
+
+function decimalFieldValue(text) {
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
+  if (!match) return null;
+  const fraction = match[3] || '';
+  const digits = (match[2] + fraction).replace(/^0+/, '');
+  if (!digits) return '0';
+  const significant = digits.replace(/0+$/, '');
+  const exponent = BigInt(match[4] || '0') - BigInt(fraction.length) + BigInt(digits.length - significant.length);
+  return `${match[1]}${significant}e${exponent}`;
+}
+
+function searchFieldValue(actual, expected) {
+  // Text writes are strings, but records/search returns ordered text segments.
+  if (Array.isArray(actual) && actual.every(part => part?.type === 'text' && typeof part.text === 'string'))
+    return actual.map(part => part.text).join('');
+  // Numeric cells and millisecond dates: compare decimal strings without rounding.
+  if (typeof expected === 'number' && Number.isFinite(expected) && typeof actual === 'string' &&
+      decimalFieldValue(actual) === decimalFieldValue(String(expected))) return expected;
+  return actual;
 }
 
 function sameFields(remote, expected) {
   return remote && Object.entries(expected).every(([name, value]) => {
-    const actual = remote[name];
+    const actual = searchFieldValue(remote[name], value);
     return value == null || value === '' ? actual == null || actual === '' : actual === value;
   });
 }
 
-function deltaCreateToken(destination, key) {
+function factCreateToken(destination, key) {
   const bytes = crypto.createHash('sha256').update(JSON.stringify([destination, key])).digest();
   bytes[6] = (bytes[6] & 0x0f) | 0x40;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
@@ -144,7 +153,7 @@ function deltaCreateToken(destination, key) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-async function upsertFact(client, key, fields, token, previous) {
+async function upsertFact(client, key, fields, token, previous, active) {
   const data = await client.request(`${client.base}/records/search?page_size=2`, { method: 'POST',
     body: { filter: { conjunction: 'and', conditions: [{ field_name: '同步键', operator: 'is', value: [key] }] },
       automatic_fields: false } });
@@ -156,10 +165,10 @@ async function upsertFact(client, key, fields, token, previous) {
   if (found && sameFields(found.fields, fields)) return found.record_id;
   if (!found && previous)
     throw new FeishuError('小时事实已交付记录在远端缺失，已保留冲突');
-  if (found && (!previous || !sameFields(found.fields, previous)))
-    throw new FeishuError('小时事实远端内容与上次交付不一致，已保留冲突');
-  const route = `${client.base}/records${found ? '/' + found.record_id : '?client_token=' + token}`;
-  const result = await client.request(route, { method: found ? 'PUT' : 'POST', body: { fields } });
+  if (found) throw new FeishuError('小时累计原值已固定，远端内容不一致，已保留冲突');
+  if (!active()) throw new FeishuError('小时累计原值身份或同步状态已变化，已停止写入');
+  const route = client.base + '/records?client_token=' + token;
+  const result = await client.request(route, { method: 'POST', body: { fields } });
   if (!ID.test(result.record?.record_id || ''))
     throw new FeishuError('小时事实写入响应缺少记录 ID，待按同步键核对');
   return result.record.record_id;
@@ -180,10 +189,10 @@ export class HourlyFactSync {
         retry_at INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', PRIMARY KEY(destination,key));`);
   }
   close() { this.db.close(); }
-  async sync({ since, limit = 20 } = {}) {
+  async sync({ since, limit = 20, active = () => true } = {}) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const result = await this.run({ since, limit });
+      const result = await this.run({ since, limit, active });
       this.db.exec('COMMIT');
       return result;
     } catch (error) {
@@ -192,45 +201,56 @@ export class HourlyFactSync {
       throw error;
     }
   }
-  async run({ since, limit }) {
+  async run({ since, limit, active }) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('小时事实单次写入上限无效');
+    const prepared = prepareFactRows(this.store, since);
+    if (!prepared.length) return { delivered: 0, pending: 0, deferred: 0 };
+    const owner = currentFactAccount(this.store);
+    const hourlyConfig = factConfig(this.store);
     const config = factDestination(this.root, this.store, this.typed);
+    const current = () => {
+      if (!active()) return false;
+      try {
+        const next = currentFactAccount(this.store), destination = factDestination(this.root, this.store, this.typed);
+        const latest = factConfig(this.store);
+        return next.id === owner.id && next.uid === owner.uid && next.name === owner.name &&
+          latest.hourlySince === hourlyConfig.hourlySince && latest.hourlySinceAccountId === hourlyConfig.hourlySinceAccountId &&
+          Object.keys(config).every(key => destination[key] === config[key]);
+      }
+      catch { return false; }
+    };
+    if (!current()) return { delivered: 0, pending: 0, deferred: 0 };
     const destination = `${config.appToken}:${config.tableId}`;
     const client = new FeishuClient(config, this.fetcher);
     const matching = (await listTables(client)).filter(table => table.table_id === config.tableId &&
       table.name === factTable(this.typed).tableName);
     if (matching.length !== 1) throw new FeishuError('小时事实表远端身份不一致，已停止写入');
-    const prepared = prepareFactRows(this.store, since, { includeDelta: this.typed });
-    const types = factSchemaTypes(await client.fields(), { requireDelta: this.typed });
+    const names = [...new Set(prepared.flatMap(row => Object.keys(row.fields)))];
+    const types = factSchemaTypes(await client.fields(), { names });
     for (const item of prepared) {
-      const immutable = item.fields.来源 === CUMULATIVE_SOURCE;
       const fields = encodeFactFields(item.fields, types);
       const json = JSON.stringify(fields);
       const delivered = this.db.prepare('SELECT fields FROM delivery WHERE destination=? AND key=?').get(destination, item.key);
       if (delivered?.fields === json) continue;
       const pending = this.db.prepare('SELECT fields FROM attempt WHERE destination=? AND key=?')
         .get(destination, item.key);
-      if (immutable && (delivered || pending && pending.fields !== json))
-        throw new Error('累计快照差值事实已固定，不允许同同步键改写');
+      if (delivered || pending && pending.fields !== json)
+        throw new Error('小时累计原值已固定，不允许同同步键改写');
       if (!pending)
         this.db.prepare('INSERT INTO attempt(destination,key,sampled_at,fields,token) VALUES (?,?,?,?,?)')
-          .run(destination, item.key, item.sampledAt, json, immutable ? deltaCreateToken(destination, item.key) : crypto.randomUUID());
-      else if (pending.fields !== json && delivered && pending.fields === delivered.fields)
-        this.db.prepare('UPDATE attempt SET sampled_at=?,fields=? WHERE destination=? AND key=?')
-          .run(item.sampledAt, json, destination, item.key);
+          .run(destination, item.key, item.sampledAt, json, factCreateToken(destination, item.key));
     }
-    const due = this.typed ? this.db.prepare(`SELECT * FROM attempt WHERE destination=? AND retry_at<=?
-      AND (json_extract(fields,'$.来源')!=? OR json_extract(fields,'$."采样窗口开始（北京时间）"')>=?)
-      ORDER BY sampled_at,key LIMIT ?`).all(destination, this.now(), CUMULATIVE_SOURCE, Date.parse(since), limit)
-      : this.db.prepare('SELECT * FROM attempt WHERE destination=? AND retry_at<=? ORDER BY sampled_at,key LIMIT ?')
-        .all(destination, this.now(), limit);
+    const eligible = new Set(prepared.map(row => row.key));
+    const due = this.db.prepare('SELECT * FROM attempt WHERE destination=? AND retry_at<=? ORDER BY sampled_at,key')
+      .all(destination, this.now()).filter(row => eligible.has(row.key)).slice(0, limit);
     let deliveredCount = 0;
     for (const attempt of due) {
+      if (!current()) break;
       const previous = this.db.prepare('SELECT fields FROM delivery WHERE destination=? AND key=?')
         .get(destination, attempt.key);
       try {
         const record = await upsertFact(client, attempt.key, JSON.parse(attempt.fields), attempt.token,
-          previous ? JSON.parse(previous.fields) : null);
+          previous ? JSON.parse(previous.fields) : null, current);
         this.db.exec('SAVEPOINT delivered');
         try {
           this.db.prepare(`INSERT INTO delivery VALUES (?,?,?,?,?,?) ON CONFLICT(destination,key) DO UPDATE SET

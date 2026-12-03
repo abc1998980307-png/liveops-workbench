@@ -2,12 +2,13 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { differenceBetween, readCumulativeSpendFacts, spendObservation } from './cumulative-spend.mjs';
+import { readCumulativeSpendFacts, spendObservation } from './cumulative-spend.mjs';
 
 export const SAMPLE_INTERVAL_SECONDS = 3600;
 
 export class Store {
   constructor(root) {
+    this.root = root;
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path.join(root, 'data.sqlite'));
     fs.chmodSync(path.join(root, 'data.sqlite'), 0o600);
@@ -205,16 +206,12 @@ export class Store {
         return { status: existing.json === JSON.stringify(next) ? 'duplicate' : 'conflict', fact: null };
       }
       const latest = this.latestCumulativeSpendSample(accountId, roomId);
-      const baseline = this.db.prepare(`SELECT json FROM cumulative_spend_samples
-        WHERE account=? AND room=? AND advances=1 ORDER BY sampled_at DESC LIMIT 1`).get(accountId, roomId);
-      const result = latest && next.sampledAt < latest.sampledAt ? { status: 'late', advance: false, fact: null } :
-        differenceBetween(baseline ? JSON.parse(baseline.json) : null, next, account.interval);
+      // Keep the observation itself. Growth belongs to the destination formula.
+      const status = latest && next.sampledAt < latest.sampledAt ? 'late' : next.error ? 'read_failed' : 'captured';
       this.db.prepare('INSERT INTO cumulative_spend_samples VALUES (?,?,?,?,?,?)')
-        .run(accountId, roomId, next.sampledAt, Number(result.advance), result.status, JSON.stringify(next));
-      if (result.fact) this.db.prepare('INSERT INTO cumulative_spend_facts VALUES (?,?,?,?,?)')
-        .run(accountId, roomId, result.fact.windowStart, result.fact.windowEnd, JSON.stringify(result.fact));
+        .run(accountId, roomId, next.sampledAt, Number(status === 'captured'), status, JSON.stringify(next));
       this.db.exec('COMMIT');
-      return { status: result.status, fact: result.fact };
+      return { status, fact: null };
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   cumulativeSpendFacts(account, since = '', room = null) {
@@ -227,7 +224,7 @@ export class Store {
       latestReason: latest ? JSON.parse(latest.json).error || null : null,
       lastSuccessfulSampleAt: this.db.prepare(`SELECT MAX(sampled_at) AS time FROM cumulative_spend_samples
         WHERE account=? AND status NOT IN ('read_failed','late')`).get(account)?.time || null,
-      lastCollectedAt: this.db.prepare('SELECT MAX(window_end) AS time FROM cumulative_spend_facts WHERE account=?')
+      lastCollectedAt: this.db.prepare("SELECT MAX(sampled_at) AS time FROM cumulative_spend_samples WHERE account=? AND status='captured'")
         .get(account)?.time || null };
   }
   detail(account, room, raw = false) {
